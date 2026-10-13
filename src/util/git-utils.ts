@@ -27,6 +27,29 @@ export function guessNameFromGitUrl(url: string): string {
   return last.endsWith('.git') ? last.slice(0, -4) : last;
 }
 
+/**
+ * 解析 skills.sh 这类 registry 网页链接。skills.sh 是浏览页,不是 git 托管,
+ * 其地址形如:
+ *   https://skills.sh/{owner}/{repo}          -> { source: 'owner/repo' }
+ *   https://skills.sh/{owner}/{repo}/{skill}  -> { source: 'owner/repo', skill: 'skill' }
+ * 返回底层的 owner/repo(可再经 expandGitHubShorthand 展开为可 clone 的 URL),
+ * 以及链接指明的具体 skill 名(若有)。无法识别时返回 null。
+ */
+export function parseSkillsShUrl(input: string): { source: string; skill?: string } | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(input);
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== 'skills.sh' && !host.endsWith('.skills.sh')) return null;
+  const segments = parsed.pathname.split('/').filter(Boolean);
+  if (segments.length < 2) return null;
+  const [owner, repo, skill] = segments;
+  return skill ? { source: `${owner}/${repo}`, skill } : { source: `${owner}/${repo}` };
+}
+
 type GitRunOptions = {
   cwd?: string;
   stdio?: 'inherit' | 'ignore';

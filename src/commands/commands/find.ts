@@ -3,6 +3,8 @@ import { ANSI } from '../../util/ansi.js';
 import { readCommandDescription } from '../../util/command-meta.js';
 import { getBooleanFlag, getPositiveIntFlag } from '../../util/flag-utils.js';
 import { searchRemoteForGroup } from '../../util/remote-find.js';
+import type { RemoteFindResponse } from '../../util/remote-find.js';
+import { writeRemoteFindResultBlock } from '../../util/find-render.js';
 import type { ParsedFlags } from '../../util/options.js';
 import type { CliRunContext } from '../../runner/cli.js';
 
@@ -12,10 +14,10 @@ export async function cmdCommandsFind(positionals: string[], flags: ParsedFlags,
   const verbose = flags.verbose === true || flags.v === true;
   const offline = getBooleanFlag(flags, 'offline');
   const limit = getPositiveIntFlag(flags, 'limit', 8, { min: 1, max: 20 });
-  const remotePromise =
+  const remotePromise: Promise<RemoteFindResponse> =
     needle && !offline
       ? searchRemoteForGroup('commands', query, { limit })
-      : Promise.resolve({ results: [], error: undefined } as const);
+      : Promise.resolve({ results: [], error: undefined });
 
   const commands = await listCentralCommands();
   const localRows = await Promise.all(
@@ -49,19 +51,7 @@ export async function cmdCommandsFind(positionals: string[], flags: ParsedFlags,
     process.stdout.write(`${ANSI.dim}remote cache hit${ANSI.reset}\n`);
   }
 
-  if (remote.results.length > 0) {
-    if (localMatched > 0) process.stdout.write('\n');
-    process.stdout.write(`${ANSI.bold}Remote results${ANSI.reset}\n`);
-    for (const item of remote.results) {
-      process.stdout.write(`${ANSI.magenta}${item.name}${ANSI.reset}`);
-      if (item.badge) process.stdout.write(` ${ANSI.yellow}${item.badge}${ANSI.reset}`);
-      process.stdout.write('\n');
-      if (item.source) process.stdout.write(`  ${ANSI.dim}source:${ANSI.reset} ${item.source}\n`);
-      if (item.addHint) process.stdout.write(`  ${ANSI.dim}add:${ANSI.reset} ${item.addHint}\n`);
-      if (item.url) process.stdout.write(`  ${ANSI.dim}url:${ANSI.reset} ${item.url}\n`);
-      if (verbose && item.description) process.stdout.write(`  ${ANSI.dim}${item.description}${ANSI.reset}\n`);
-    }
-  }
+  writeRemoteFindResultBlock(remote.results, { verbose, leadingBlank: localMatched > 0 });
 
   const total = localMatched + remote.results.length;
   if (total === 0) {

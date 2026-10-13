@@ -12,6 +12,7 @@ import {
   isGitHubShorthand,
   expandGitHubShorthand,
   guessNameFromGitUrl,
+  parseSkillsShUrl,
   runGit,
   isSkillDir,
 } from '../../util/git-utils.js';
@@ -43,11 +44,11 @@ type SkillCandidate = { name: string; srcDir: string };
  */
 async function resolveSkillSources(
   rootDir: string,
-  opts: { nameFlag?: string; fallbackName: string; interactive: boolean; force: boolean },
+  opts: { nameFlag?: string; wantName?: string; fallbackName: string; interactive: boolean; force: boolean },
 ): Promise<SkillCandidate[] | null> {
   // Single skill directory
   if (await isSkillDir(rootDir)) {
-    return [{ name: opts.nameFlag ?? opts.fallbackName, srcDir: rootDir }];
+    return [{ name: opts.nameFlag ?? opts.wantName ?? opts.fallbackName, srcDir: rootDir }];
   }
 
   // Collection of skills — check ./skills directory first, then root subdirs
@@ -74,6 +75,17 @@ async function resolveSkillSources(
   if (skillDirs.length === 0) {
     process.stderr.write('No skills found (no SKILL.md files).\n');
     return null;
+  }
+
+  // Scope to a single named skill when the caller asked for one (e.g. a skills.sh link that
+  // named the skill). nameFlag has no filtering effect on a multi-skill repo, so this is the
+  // only path that can pick one skill out of a collection.
+  if (opts.wantName) {
+    if (!skillDirs.includes(opts.wantName)) {
+      process.stderr.write(`Skill "${opts.wantName}" not found in repository. Available: ${skillDirs.join(', ')}\n`);
+      return null;
+    }
+    return [{ name: opts.nameFlag ?? opts.wantName, srcDir: path.join(searchDir, opts.wantName) }];
   }
 
   // Check status for each skill using hash comparison
@@ -231,6 +243,17 @@ export async function cmdSkillsAdd(positionals: string[], flags: ParsedFlags, _c
   const force = flags.force === true || flags.overwrite === true;
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
+  // skills.sh is a registry/browse page, not a git host. Rewrite its page links to the
+  // underlying owner/repo, and remember the specific skill the link named (if any) so a
+  // multi-skill repo installs just that one.
+  let wantSkill: string | undefined;
+  const skillsSh = parseSkillsShUrl(source);
+  if (skillsSh) {
+    source = skillsSh.source;
+    wantSkill = skillsSh.skill;
+    process.stdout.write(`Resolved skills.sh link -> ${source}${wantSkill ? ` (skill: ${wantSkill})` : ''}\n`);
+  }
+
   // Expand GitHub shorthand to full URL
   if (isGitHubShorthand(source)) {
     source = expandGitHubShorthand(source);
@@ -248,6 +271,9 @@ export async function cmdSkillsAdd(positionals: string[], flags: ParsedFlags, _c
       const code = await runGit(['clone', '--depth', '1', source, cloneDest], { cwd: undefined });
       if (code !== 0) {
         process.stderr.write('Git clone failed.\n');
+        process.stderr.write(
+          `${ANSI.dim}Hint: pass a git repo as owner/repo or a full git URL. Registry pages (e.g. skills.sh) are not git repos — use the owner/repo shown under "source:".${ANSI.reset}\n`,
+        );
         return code;
       }
 
@@ -262,6 +288,7 @@ export async function cmdSkillsAdd(positionals: string[], flags: ParsedFlags, _c
 
       const candidates = await resolveSkillSources(cloneDest, {
         nameFlag,
+        wantName: wantSkill,
         fallbackName: guessNameFromGitUrl(source),
         interactive,
         force,
