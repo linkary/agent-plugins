@@ -18,7 +18,7 @@ import { resolveTargetContext } from '../../util/scope.js';
 import { readMcpServers, writeMcpServer } from '../../util/mcp-config-io.js';
 import { promptMultiSelect } from '../../util/prompt.js';
 import { createConflictResolver } from '../../util/sync-conflict.js';
-import { classifySyncStatus, type SyncStatus } from '../../util/sync-status.js';
+import { classifySyncStatus, isGatedStatus, type SyncStatus } from '../../util/sync-status.js';
 import { ANSI } from '../../util/ansi.js';
 import { getCentralMcpDir } from '../../util/apg-paths.js';
 import { filterMcpAdapters } from './manage-utils.js';
@@ -311,7 +311,12 @@ export async function cmdMcpSync(positionals: string[], flags: ParsedFlags, ctx:
   }
 
   // Phase 4: 执行同步
-  const conflictResolver = createConflictResolver({ interactive, force, supportBackup: false });
+  const conflictResolver = createConflictResolver({
+    interactive,
+    force,
+    supportBackup: false,
+    conflictCount: finalEntries.filter((e) => isGatedStatus(e.status)).length,
+  });
 
   for (const entry of finalEntries) {
     const {

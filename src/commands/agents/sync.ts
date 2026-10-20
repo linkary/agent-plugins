@@ -5,7 +5,7 @@ import { listCentralAgentItems, readCentralAgentSpec } from '../../core/agent-st
 import { ensureDir, pathExists } from '../../util/fs-utils.js';
 import { promptMultiSelect } from '../../util/prompt.js';
 import { createConflictResolver } from '../../util/sync-conflict.js';
-import { classifySyncStatus, type SyncStatus } from '../../util/sync-status.js';
+import { classifySyncStatus, isGatedStatus, type SyncStatus } from '../../util/sync-status.js';
 import {
   filterAgentAdapters,
   getAdapters,
@@ -262,7 +262,11 @@ export async function cmdAgentsSync(positionals: string[], flags: ParsedFlags, c
     finalEntries = entriesWithStatus;
   }
 
-  const conflictResolver = createConflictResolver({ interactive, force });
+  const conflictResolver = createConflictResolver({
+    interactive,
+    force,
+    conflictCount: finalEntries.filter((entry) => isGatedStatus(entry.status)).length,
+  });
 
   if (!dryRun) {
     for (const dir of new Set(finalEntries.map((entry) => entry.destAgentsDir))) {

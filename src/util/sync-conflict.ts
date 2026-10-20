@@ -21,6 +21,12 @@ export type ConflictResolverOptions = {
   force: boolean;
   /** Whether backup option is available (false for MCP) */
   supportBackup?: boolean;
+  /**
+   * How many items are expected to need a prompt in this run. When only one
+   * prompt is left, the batch options are hidden because they would behave
+   * exactly like their single-item counterparts. Omit when unknown.
+   */
+  conflictCount?: number;
 };
 
 /**
@@ -31,8 +37,9 @@ export type ConflictResolverOptions = {
  * ConflictAction or 'quit' (caller should abort with exit code 1).
  */
 export function createConflictResolver(opts: ConflictResolverOptions) {
-  const { interactive, force, supportBackup = true } = opts;
+  const { interactive, force, supportBackup = true, conflictCount } = opts;
   let batchMode: 'ask' | ConflictAction = force ? 'overwrite' : 'ask';
+  let remainingPrompts = conflictCount;
 
   /**
    * Resolve a conflict for a named item.
@@ -68,23 +75,22 @@ export function createConflictResolver(opts: ConflictResolverOptions) {
     }
 
     // Interactive prompt
-    const options = supportBackup
-      ? [
-          { key: 'o', label: 'Overwrite' },
-          { key: 'b', label: 'Backup & overwrite' },
-          { key: 's', label: 'Skip' },
-          { key: 'O', label: 'Overwrite all' },
-          { key: 'B', label: 'Backup all' },
-          { key: 'S', label: 'Skip all' },
-          { key: 'q', label: 'Quit' },
-        ]
-      : [
-          { key: 'o', label: 'Overwrite' },
-          { key: 's', label: 'Skip' },
-          { key: 'O', label: 'Overwrite all' },
-          { key: 'S', label: 'Skip all' },
-          { key: 'q', label: 'Quit' },
-        ];
+    const showBatch = remainingPrompts === undefined || remainingPrompts > 1;
+    if (remainingPrompts !== undefined) remainingPrompts -= 1;
+
+    const options = [
+      { key: 'o', label: 'Overwrite' },
+      ...(supportBackup ? [{ key: 'b', label: 'Backup & overwrite' }] : []),
+      { key: 's', label: 'Skip' },
+      ...(showBatch
+        ? [
+            { key: 'O', label: 'Overwrite all' },
+            ...(supportBackup ? [{ key: 'B', label: 'Backup all' }] : []),
+            { key: 'S', label: 'Skip all' },
+          ]
+        : []),
+      { key: 'q', label: 'Quit' },
+    ];
 
     const choice = await promptChoice({
       message: `Conflict for ${name} in ${getColoredLabel(adapter)}.`,

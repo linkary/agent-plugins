@@ -12,7 +12,7 @@ import { ensureDir, pathExists, removeDir } from '../../util/fs-utils.js';
 import { computeCombinedItemStats, computeCommandHash, type ItemStats } from '../../util/item-utils.js';
 import { promptMultiSelect } from '../../util/prompt.js';
 import { createConflictResolver } from '../../util/sync-conflict.js';
-import { classifySyncStatus, type SyncStatus } from '../../util/sync-status.js';
+import { classifySyncStatus, isGatedStatus, type SyncStatus } from '../../util/sync-status.js';
 import {
   filterCommandAdapters,
   getAdapters,
@@ -282,7 +282,11 @@ export async function cmdCommandsSync(positionals: string[], flags: ParsedFlags,
   }
 
   // Phase 4: 执行同步
-  const conflictResolver = createConflictResolver({ interactive, force });
+  const conflictResolver = createConflictResolver({
+    interactive,
+    force,
+    conflictCount: finalEntries.filter((e) => isGatedStatus(e.status)).length,
+  });
 
   if (!dryRun) {
     for (const dir of new Set(finalEntries.map((e) => e.destCommandsDir))) {

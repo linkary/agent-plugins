@@ -52,6 +52,7 @@ export async function cmdRulesCollect(
     interactive,
     mode: 'multi',
     promptMessage: 'Select collect target(s):',
+    selectFocusedOnEmpty: true,
   });
 
   if (selected.length === 0) return 0;

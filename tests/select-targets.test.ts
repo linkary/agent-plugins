@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import path from 'node:path';
 import { getAdapters } from '../src/targets/adapters.js';
 import { selectTargetAdapters } from '../src/targets/select-targets.js';
 
@@ -120,5 +121,55 @@ describe('select-targets', () => {
       filterInstalled: async () => [],
     });
     expect(selected).toEqual([]);
+  });
+
+  test('forwards the empty-selection opt-in through the target and prompt layers', async () => {
+    const child = Bun.spawn([
+      process.execPath,
+      '-e',
+      `
+        import { mock } from 'bun:test';
+        const original = await import('./src/ui/render.tsx');
+        const calls = [];
+        mock.module('./src/ui/render.tsx', () => ({
+          ...original,
+          runInk: async (element) => {
+            calls.push(element.props);
+            return ['codex'];
+          },
+        }));
+        Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+        const { getAdapters } = await import('./src/targets/adapters.ts');
+        const { selectTargetAdapters } = await import('./src/targets/select-targets.ts');
+        const adapters = getAdapters().filter((a) => ['codex', 'claude-code'].includes(a.id));
+        const selections = [];
+        for (const selectFocusedOnEmpty of [undefined, false, true]) {
+          const selected = await selectTargetAdapters({
+            adapters,
+            flags: {},
+            interactive: true,
+            mode: 'multi',
+            promptMessage: 'Pick sources',
+            filterInstalled: async () => adapters,
+            selectFocusedOnEmpty,
+          });
+          selections.push(selected.map((a) => a.id));
+        }
+        console.log(JSON.stringify({ calls, selections }));
+      `,
+    ], { cwd: path.resolve(import.meta.dir, '..'), stdout: 'pipe', stderr: 'pipe' });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(stderr).toBe('');
+    expect(code).toBe(0);
+    const { calls, selections } = JSON.parse(stdout);
+    expect(calls[0].selectFocusedOnEmpty).toBeUndefined();
+    expect(calls[1].selectFocusedOnEmpty).toBe(false);
+    expect(calls[2].selectFocusedOnEmpty).toBe(true);
+    expect(calls.map((call: { defaultSelected: string[] }) => call.defaultSelected)).toEqual([[], [], []]);
+    expect(selections).toEqual([['codex'], ['codex'], ['codex']]);
   });
 });

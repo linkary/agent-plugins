@@ -13,6 +13,7 @@ type MultiSelectProps<T extends string = string> = {
   options: MultiSelectOption<T>[];
   defaultSelected?: T[] | 'all';
   sortDefaultSelectedToTop?: boolean;
+  selectFocusedOnEmpty?: boolean;
 };
 
 const CHECKED = '◉';
@@ -44,7 +45,7 @@ export function orderMultiSelectOptions<T extends string>(
 }
 
 export function MultiSelect<T extends string>(props: MultiSelectProps<T>) {
-  const { message, options, defaultSelected, sortDefaultSelectedToTop } = props;
+  const { message, options, defaultSelected, sortDefaultSelectedToTop, selectFocusedOnEmpty = false } = props;
   const resolve = useResolve<T[]>();
 
   const orderedOptions = useMemo(
@@ -77,10 +78,17 @@ export function MultiSelect<T extends string>(props: MultiSelectProps<T>) {
   const safeCursor = Math.min(cursor, Math.max(0, filtered.length - 1));
   const pageStart = Math.max(0, Math.min(safeCursor - Math.floor(PAGE_SIZE / 2), filtered.length - PAGE_SIZE));
   const visible = filtered.slice(pageStart, pageStart + PAGE_SIZE);
+  const focusedOption = filtered[safeCursor];
+  const selectFocused = selectFocusedOnEmpty && selected.size === 0;
+  let submitLabel = selectFocusedOnEmpty ? 'submit selected' : 'submit';
+  if (selectFocused) submitLabel = focusedOption ? 'select current' : 'no matches';
 
   useInput((input, key) => {
     if (key.return) {
-      // 提交选中项（保留原始顺序）
+      if (selectFocused) {
+        if (focusedOption) resolve([focusedOption.value]);
+        return;
+      }
       const result = options.filter((o) => selected.has(o.value)).map((o) => o.value);
       resolve(result);
       return;
@@ -189,7 +197,7 @@ export function MultiSelect<T extends string>(props: MultiSelectProps<T>) {
         })
       )}
       <Text dimColor>
-        {'  '}↑↓ navigate  space toggle  {selected.size} selected  ^a all  ^r invert  ⏎ submit
+        {'  '}↑↓ navigate  space toggle  {selected.size} selected  ^a all  ^r invert  ⏎ {submitLabel}
       </Text>
     </Box>
   );

@@ -21,6 +21,7 @@ export async function selectTargetAdapters(params: {
   interactive: boolean;
   mode: TargetSelectionMode;
   promptMessage: string;
+  selectFocusedOnEmpty?: boolean;
   /** 可注入的已安装目标过滤器（默认基于文件系统检测），便于测试。 */
   filterInstalled?: (adapters: TargetAdapter[]) => Promise<TargetAdapter[]>;
 }): Promise<TargetAdapter[]> {
@@ -112,6 +113,7 @@ export async function selectTargetAdapters(params: {
     message: promptMessage,
     options: candidates.map((a) => ({ label: getColoredLabel(a), value: a.id })),
     defaultSelected: [],
+    selectFocusedOnEmpty: params.selectFocusedOnEmpty,
   });
   if (ids.length === 0) {
     process.stderr.write('No target selected.\n');

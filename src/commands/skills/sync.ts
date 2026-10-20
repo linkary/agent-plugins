@@ -7,7 +7,7 @@ import { ensureDir, pathExists, removeDir } from '../../util/fs-utils.js';
 import { computeDirHash } from '../../util/hash-dir.js';
 import { promptMultiSelect } from '../../util/prompt.js';
 import { createConflictResolver } from '../../util/sync-conflict.js';
-import { classifySyncStatus, type SyncStatus } from '../../util/sync-status.js';
+import { classifySyncStatus, isGatedStatus, type SyncStatus } from '../../util/sync-status.js';
 import { getAdapters, getColoredLabel, type Scope, type TargetAdapter } from '../../targets/adapters.js';
 import { selectTargetAdapters } from '../../targets/select-targets.js';
 import { getCentralSkillsDir } from '../../util/apg-paths.js';
@@ -229,7 +229,11 @@ export async function cmdSkillsSync(_positionals: string[], _flags: ParsedFlags,
   const entriesToExecute = finalEntries;
 
   // Phase 4: Execute sync
-  const conflictResolver = createConflictResolver({ interactive, force });
+  const conflictResolver = createConflictResolver({
+    interactive,
+    force,
+    conflictCount: entriesToExecute.filter((e) => isGatedStatus(e.status)).length,
+  });
 
   // Ensure all destination directories exist
   const destDirs = new Set(entriesToExecute.map((e) => path.dirname(e.destDir)));

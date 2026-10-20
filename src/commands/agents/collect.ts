@@ -67,6 +67,7 @@ export async function cmdAgentsCollect(positionals: string[], flags: ParsedFlags
     interactive,
     mode: 'multi',
     promptMessage: 'Select collect source(s):',
+    selectFocusedOnEmpty: true,
   });
   if (selectedAdapters.length === 0) return 1;
 

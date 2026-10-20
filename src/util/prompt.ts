@@ -4,8 +4,10 @@
  */
 import React from 'react';
 import { runInk } from '../ui/render.js';
-import { Select, type SelectOption } from '../ui/select.js';
-import { MultiSelect, type MultiSelectOption } from '../ui/multi-select.js';
+import { Select } from '../ui/select.js';
+import type { SelectOption } from '../ui/select.js';
+import { MultiSelect } from '../ui/multi-select.js';
+import type { MultiSelectOption } from '../ui/multi-select.js';
 import { Confirm } from '../ui/confirm.js';
 import { Choice } from '../ui/choice.js';
 import { ReviewConfirm } from '../ui/review-confirm.js';
@@ -42,6 +44,7 @@ export async function promptMultiSelect<T extends string>(params: {
   defaultSelected?: T[] | 'all';
   /** Keep initially selected values at the top of the list */
   sortDefaultSelectedToTop?: boolean;
+  selectFocusedOnEmpty?: boolean;
   /** Enable real-time filter for large lists (>20 items) */
   searchable?: boolean;
 }): Promise<T[]> {
@@ -56,6 +59,7 @@ export async function promptMultiSelect<T extends string>(params: {
       options: params.options,
       defaultSelected: params.defaultSelected,
       sortDefaultSelectedToTop: params.sortDefaultSelectedToTop,
+      selectFocusedOnEmpty: params.selectFocusedOnEmpty,
     }),
   );
 }

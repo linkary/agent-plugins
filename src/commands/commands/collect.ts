@@ -88,6 +88,7 @@ export async function cmdCommandsCollect(
     interactive,
     mode: 'multi',
     promptMessage: 'Select collect source(s):',
+    selectFocusedOnEmpty: true,
   });
   if (selectedAdapters.length === 0) return 1;
 

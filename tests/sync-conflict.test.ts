@@ -17,9 +17,11 @@ import type { TargetAdapter } from '../src/targets/adapters.js';
 
 // ─── Mock promptChoice ──────────────────────────────────────────────
 let mockChoiceQueue: string[] = [];
+let recordedOptionKeys: string[][] = [];
 
 mock.module('../src/util/prompt.js', () => ({
-  promptChoice: async () => {
+  promptChoice: async (args: { options: Array<{ key: string }> }) => {
+    recordedOptionKeys.push(args.options.map((o) => o.key));
     const choice = mockChoiceQueue.shift();
     if (!choice) throw new Error('promptChoice called but no mock choice queued');
     return choice;
@@ -45,6 +47,7 @@ const stubAdapter: TargetAdapter = {
 
 beforeEach(() => {
   mockChoiceQueue = [];
+  recordedOptionKeys = [];
 });
 
 describe('createConflictResolver', () => {
@@ -224,6 +227,45 @@ describe('createConflictResolver', () => {
       expect(await resolver.resolve('a', stubAdapter, 'old', 'new')).toBe('overwrite');
       expect(await resolver.resolve('b', stubAdapter, undefined, 'new')).toBe('overwrite');
       expect(await resolver.resolve('c', stubAdapter, 'x', 'x')).toBe('overwrite');
+    });
+  });
+
+  // ─── conflictCount (batch options visibility) ─────────────────
+
+  describe('conflictCount', () => {
+    it('hides batch options when only one conflict is expected', async () => {
+      mockChoiceQueue = ['o'];
+      const resolver = createConflictResolver({ interactive: true, force: false, conflictCount: 1 });
+      await resolver.resolve('x', stubAdapter, 'a', 'b');
+      expect(recordedOptionKeys[0]).toEqual(['o', 'b', 's', 'q']);
+    });
+
+    it('shows batch options until the last prompt', async () => {
+      mockChoiceQueue = ['o', 'o'];
+      const resolver = createConflictResolver({ interactive: true, force: false, conflictCount: 2 });
+      await resolver.resolve('x', stubAdapter, 'a', 'b');
+      await resolver.resolve('y', stubAdapter, 'c', 'd');
+      expect(recordedOptionKeys[0]).toEqual(['o', 'b', 's', 'O', 'B', 'S', 'q']);
+      expect(recordedOptionKeys[1]).toEqual(['o', 'b', 's', 'q']);
+    });
+
+    it('omits backup keys as well when supportBackup is false', async () => {
+      mockChoiceQueue = ['o'];
+      const resolver = createConflictResolver({
+        interactive: true,
+        force: false,
+        supportBackup: false,
+        conflictCount: 1,
+      });
+      await resolver.resolve('x', stubAdapter, 'a', 'b');
+      expect(recordedOptionKeys[0]).toEqual(['o', 's', 'q']);
+    });
+
+    it('shows batch options when conflictCount is omitted', async () => {
+      mockChoiceQueue = ['o'];
+      const resolver = createConflictResolver({ interactive: true, force: false });
+      await resolver.resolve('x', stubAdapter, 'a', 'b');
+      expect(recordedOptionKeys[0]).toEqual(['o', 'b', 's', 'O', 'B', 'S', 'q']);
     });
   });
 });
