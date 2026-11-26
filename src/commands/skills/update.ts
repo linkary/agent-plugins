@@ -5,6 +5,8 @@ import readline from 'node:readline';
 import { Writable } from 'node:stream';
 import { loadRegistry, saveRegistry, normalizeRepoUrl } from '../../core/registry.js';
 import { getCentralSkillPath } from '../../core/skill-store.js';
+import { getCentralSkillsDir } from '../../util/apg-paths.js';
+import { assertSafeSkillDestination, assertSafeSkillReplacement } from '../../util/skill-transfer.js';
 import { ensureDir, pathExists, removeDir } from '../../util/fs-utils.js';
 import { copyDir } from '../../util/copy-dir.js';
 import { detectSkillStatus } from '../../util/skill-compare.js';
@@ -142,6 +144,7 @@ export async function cmdSkillsUpdate(positionals: string[], flags: ParsedFlags,
           }
 
           const destDir = getCentralSkillPath(skillName);
+          await assertSafeSkillDestination(destDir, [getCentralSkillsDir()]);
           const { status } = await detectSkillStatus(srcDir, destDir);
           updates.push({
             skillName,
@@ -232,6 +235,7 @@ export async function cmdSkillsUpdate(positionals: string[], flags: ParsedFlags,
       }
 
       try {
+        await assertSafeSkillReplacement(srcDir, destDir, [getCentralSkillsDir()]);
         await removeDir(destDir);
         await copyDir(srcDir, destDir, { ignoreNames: ['.git'] });
       } catch (err) {
@@ -718,6 +722,7 @@ async function updateSpecificSkills(
   for (const name of skillNames) {
     const record = registry.skills[name];
     const dest = getCentralSkillPath(name);
+    await assertSafeSkillDestination(dest, [getCentralSkillsDir()]);
 
     if (!(await pathExists(dest))) {
       process.stderr.write(`Missing skill: ${name}\n`);
@@ -739,6 +744,7 @@ async function updateSpecificSkills(
         process.stderr.write(`Use --force to overwrite local skill: ${name}\n`);
         continue;
       }
+      await assertSafeSkillReplacement(srcPath, dest, [getCentralSkillsDir()]);
       if (dryRun) {
         process.stdout.write(`[dry-run] update ${name}\n`);
         updated++;

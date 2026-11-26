@@ -32,6 +32,7 @@ import {
 } from '../../util/source-conflict.js';
 import type { ParsedFlags } from '../../util/options.js';
 import type { CliRunContext } from '../../runner/cli.js';
+import { assertArtifactName } from '../../util/artifact-name.js';
 
 type AgentStatus = 'new' | 'update' | 'identical';
 
@@ -46,7 +47,7 @@ async function detectAgentStatus(srcPath: string, name: string): Promise<AgentSt
   return comparison === 'same' ? 'identical' : 'update';
 }
 
-export async function cmdAgentsAdd(positionals: string[], flags: ParsedFlags, _ctx: CliRunContext) {
+export async function cmdAgentsAdd(positionals: string[], flags: ParsedFlags, ctx: CliRunContext) {
   let source = positionals[0];
   if (!source) {
     process.stderr.write('Usage: ap agents add <git-url|owner/repo|local-path> [--name <agent>] [--ref <ref>] [--force]\n');
@@ -56,6 +57,7 @@ export async function cmdAgentsAdd(positionals: string[], flags: ParsedFlags, _c
   await ensureCentralAgentStore();
 
   const nameFlag = typeof flags.name === 'string' ? flags.name : undefined;
+  if (nameFlag !== undefined) assertArtifactName(nameFlag, 'agent');
   const refFlag = typeof flags.ref === 'string' ? flags.ref : undefined;
   const dryRun = flags['dry-run'] === true;
   const force = flags.force === true || flags.overwrite === true;
@@ -259,7 +261,7 @@ export async function cmdAgentsAdd(positionals: string[], flags: ParsedFlags, _c
     }
   }
 
-  const srcPath = path.resolve(source);
+  const srcPath = path.resolve(ctx.cwd, source);
   if (!(await pathExists(srcPath))) {
     process.stderr.write(`Source path not found: ${srcPath}\n`);
     return 1;
@@ -270,7 +272,7 @@ export async function cmdAgentsAdd(positionals: string[], flags: ParsedFlags, _c
     return 1;
   }
 
-  const resolvedName = nameFlag ?? path.basename(source);
+  const resolvedName = nameFlag ?? path.basename(srcPath);
   let targetName = resolvedName;
   let destExists = (await resolveCentralAgentEntry(targetName)) !== null;
   const incomingSource = { type: 'local' as const, path: srcPath };

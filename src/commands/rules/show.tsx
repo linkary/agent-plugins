@@ -1,36 +1,46 @@
 import React, { useState, useCallback, useMemo } from 'react';
 import { render } from 'ink';
 import { Box, Text, useInput, useStdout } from 'ink';
-import { readCentralGlobalRuleItems, getCentralGlobalRulesPath } from '../../core/rule-store.js';
-import { shortHash, displayItem, type RuleItem } from '../../util/global-rules-store.js';
+import { readCentralGlobalRuleItems, getCentralGlobalRulesPath, listCentralRules, getCentralRulePath, readCentralRule } from '../../core/rule-store.js';
+import { shortHash, displayItem } from '../../util/global-rules-store.js';
 import { SkillBrowser, type SkillEntry } from '../../ui/skill-browser.js';
 import type { ParsedFlags } from '../../util/options.js';
 import type { CliRunContext } from '../../runner/cli.js';
 
-export async function cmdRulesShow(_positionals: string[], _flags: ParsedFlags, ctx: CliRunContext) {
+export async function loadRuleShowEntries(): Promise<{ entries: SkillEntry[]; contentByName: Map<string, string> }> {
+  const [items, names] = await Promise.all([readCentralGlobalRuleItems(), listCentralRules()]);
+  const entries: SkillEntry[] = [];
+  const contentByName = new Map<string, string>();
+  for (const name of names) {
+    const content = await readCentralRule(name);
+    if (content === null) continue;
+    entries.push({ name, path: getCentralRulePath(name) }); contentByName.set(name, content);
+  }
+  for (const item of items) {
+    const name = `[${shortHash(item.hash)}] ${displayItem(item)}`;
+    entries.push({ name, path: getCentralGlobalRulesPath() }); contentByName.set(name, item.content);
+  }
+  return { entries, contentByName };
+}
+
+export async function cmdRulesShow(positionals: string[], _flags: ParsedFlags, ctx: CliRunContext) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     process.stderr.write('show requires an interactive terminal (TTY).\n');
     return 1;
   }
 
-  const items = await readCentralGlobalRuleItems();
-  if (items.length === 0) {
-    process.stdout.write('(no global rules found)\n');
+  const { entries, contentByName } = await loadRuleShowEntries();
+  if (entries.length === 0) {
+    process.stdout.write('(no rules found)\n');
     return 0;
   }
-
-  const globalPath = getCentralGlobalRulesPath();
-  const contentByHash = new Map(items.map((item) => [item.hash, item.content]));
-  const entries: SkillEntry[] = items.map((item) => ({
-    name: `[${shortHash(item.hash)}] ${displayItem(item)}`,
-    path: globalPath,
-  }));
 
   return new Promise<number>((resolve) => {
     const instance = render(
       <ShowApp
         entries={entries}
-        contentByHash={contentByHash}
+        contentByName={contentByName}
+        initialName={positionals[0]}
         currentCwd={ctx.cwd}
         onExit={() => {
           instance.unmount();
@@ -47,12 +57,13 @@ export async function cmdRulesShow(_positionals: string[], _flags: ParsedFlags, 
 
 type ShowAppProps = {
   entries: SkillEntry[];
-  contentByHash: Map<string, string>;
+  contentByName: Map<string, string>;
+  initialName?: string;
   currentCwd: string;
   onExit: () => void;
 };
 
-function ShowApp({ entries, contentByHash, currentCwd, onExit }: ShowAppProps) {
+function ShowApp({ entries, contentByName, initialName, currentCwd, onExit }: ShowAppProps) {
   const [view, setView] = useState<'browser' | 'viewer'>('browser');
   const [selectedEntry, setSelectedEntry] = useState<SkillEntry | null>(null);
 
@@ -66,14 +77,11 @@ function ShowApp({ entries, contentByHash, currentCwd, onExit }: ShowAppProps) {
   }, []);
 
   if (view === 'viewer' && selectedEntry) {
-    // 从 name 中提取 hash: "[abcdef12] ..." → 找到对应 content
-    const hashPrefix = selectedEntry.name.match(/^\[([0-9a-f]+)\]/)?.[1] ?? '';
-    const fullHash = [...contentByHash.keys()].find((h) => h.includes(hashPrefix)) ?? '';
-    const content = contentByHash.get(fullHash) ?? '';
+    const content = contentByName.get(selectedEntry.name) ?? '';
 
     return (
       <ContentViewer
-        title={hashPrefix}
+        title={selectedEntry.name}
         content={content}
         onBack={handleBack}
       />
@@ -84,7 +92,7 @@ function ShowApp({ entries, contentByHash, currentCwd, onExit }: ShowAppProps) {
     <SkillBrowser
       skills={entries}
       currentCwd={currentCwd}
-      initialSkillName={selectedEntry?.name}
+      initialSkillName={selectedEntry?.name ?? initialName}
       onSelect={handleSelect}
       onExit={onExit}
       listLabel="Rules"
@@ -92,11 +100,7 @@ function ShowApp({ entries, contentByHash, currentCwd, onExit }: ShowAppProps) {
         const hash = entry.name.match(/^\[([0-9a-f]+)\]/)?.[1] ?? entry.name;
         return hash;
       }}
-      readDescription={async (_path, name) => {
-        const hashPrefix = name.match(/^\[([0-9a-f]+)\]/)?.[1] ?? '';
-        const fullHash = [...contentByHash.keys()].find((h) => h.includes(hashPrefix));
-        return fullHash ? contentByHash.get(fullHash) : undefined;
-      }}
+      readDescription={async (_path, name) => contentByName.get(name)}
       findSynced={async () => []}
     />
   );

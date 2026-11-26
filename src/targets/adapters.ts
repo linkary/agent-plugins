@@ -21,6 +21,11 @@ export function filterCommandAdapters(list: TargetAdapter[]): TargetAdapter[] {
   return list.filter((adapter) => !NO_COMMANDS_IDS.has(adapter.id));
 }
 
+/** Legacy Antigravity workflows remain importable, but must never receive new writes. */
+export function filterCommandSyncAdapters(list: TargetAdapter[]): TargetAdapter[] {
+  return filterCommandAdapters(list).filter((adapter) => adapter.id !== 'antigravity');
+}
+
 export function filterAgentAdapters(list: TargetAdapter[]): TargetAdapter[] {
   return list.filter((adapter) => !NO_AGENTS_IDS.has(adapter.id));
 }

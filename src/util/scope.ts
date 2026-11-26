@@ -10,6 +10,7 @@ import { getHomeDir } from './apg-paths.js';
 export function resolveScope(scopeFlag: string | undefined, defaultScope: Scope | undefined): Scope {
   if (scopeFlag === 'global') return 'global';
   if (scopeFlag === 'local') return 'local';
+  if (scopeFlag !== undefined) throw new Error(`Invalid scope: ${scopeFlag}. Expected local or global.`);
   return defaultScope === 'local' ? 'local' : 'global';
 }
 

@@ -10,10 +10,15 @@
     "apd": "bin/ap-dev.js"
   },
   "scripts": {
-    "build": "bun build src/cli.ts --target node --format esm --outfile dist/cli.mjs --external @shikijs/cli --external shiki",
+    "build": "bun build src/cli.ts --target node --format esm --outfile dist/cli.mjs --external @shikijs/cli --external shiki --external jsonc-parser",
     "dev": "bun run src/cli.ts",
     "prepack": "bun run build",
-    "test": "bun test"
+    "test": "bun test",
+    "test:clients": "bun run scripts/client-probes/run.ts",
+    "video:prepare": "bun run --cwd video prepare:content",
+    "video:validate": "bun run --cwd video validate",
+    "video:dev": "bun run --cwd video dev",
+    "video:build": "bash video/build.sh"
   },
   "files": [
     "dist",
@@ -49,9 +54,11 @@
   "dependencies": {
     "@shikijs/cli": "^3.22.0",
     "ink": "^6.6.0",
+    "jsonc-parser": "^3.3.1",
     "react": "^19.1.0",
     "react-devtools-core": "^6.1.2",
-    "smol-toml": "^1.6.0"
+    "smol-toml": "^1.6.0",
+    "yaml": "^2.9.1"
   },
   "directories": {
     "test": "tests"

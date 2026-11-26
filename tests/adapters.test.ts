@@ -94,28 +94,28 @@ describe('adapters', () => {
     describe('codex', () => {
       const adapter = resolveAdapter('codex')!;
 
-      it('should resolve global path to ~/.codex/skills', () => {
+      it('should resolve global path to ~/.agents/skills', () => {
         const dir = adapter.resolveSkillsDir({ scope: 'global', projectRoot, homeDir });
-        expect(dir).toBe(path.join(homeDir, '.codex', 'skills'));
+        expect(dir).toBe(path.join(homeDir, '.agents', 'skills'));
       });
 
       it('should resolve local path', () => {
         const dir = adapter.resolveSkillsDir({ scope: 'local', projectRoot, homeDir });
-        expect(dir).toBe(path.join(projectRoot, '.codex', 'skills'));
+        expect(dir).toBe(path.join(projectRoot, '.agents', 'skills'));
       });
     });
 
     describe('antigravity', () => {
       const adapter = resolveAdapter('antigravity')!;
 
-      it('should resolve global path to ~/.gemini/antigravity/skills', () => {
+      it('should resolve app global skills to ~/.gemini/config/skills', () => {
         const dir = adapter.resolveSkillsDir({ scope: 'global', projectRoot, homeDir });
-        expect(dir).toBe(path.join(homeDir, '.gemini', 'antigravity', 'skills'));
+        expect(dir).toBe(path.join(homeDir, '.gemini', 'config', 'skills'));
       });
 
-      it('should resolve local path to .agent/skills', () => {
+      it('should resolve local path to .agents/skills', () => {
         const dir = adapter.resolveSkillsDir({ scope: 'local', projectRoot, homeDir });
-        expect(dir).toBe(path.join(projectRoot, '.agent', 'skills'));
+        expect(dir).toBe(path.join(projectRoot, '.agents', 'skills'));
       });
 
       it('should return empty agents path (unsupported)', () => {
@@ -132,21 +132,21 @@ describe('adapters', () => {
         );
       });
 
-      it('should return empty global rules path but valid local rules path', () => {
-        expect(adapter.resolveRulesDir({ scope: 'global', projectRoot, homeDir })).toBe('');
+      it('should resolve native modular rules paths', () => {
+        expect(adapter.resolveRulesDir({ scope: 'global', projectRoot, homeDir })).toBe(path.join(homeDir, '.gemini', 'config', 'rules'));
         expect(adapter.resolveRulesDir({ scope: 'local', projectRoot, homeDir })).toBe(
-          path.join(projectRoot, '.agent', 'rules'),
+          path.join(projectRoot, '.agents', 'rules'),
         );
       });
 
-      it('should resolve MCP config for global only', () => {
+      it('should resolve MCP config in both scopes', () => {
         const globalSpec = adapter.resolveMcpConfig?.({ scope: 'global', projectRoot, homeDir });
         const localSpec = adapter.resolveMcpConfig?.({ scope: 'local', projectRoot, homeDir });
         expect(globalSpec?.configPath).toBe(
-          path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
+          path.join(homeDir, '.gemini', 'config', 'mcp_config.json'),
         );
         expect(globalSpec?.serversKey).toBe('mcpServers');
-        expect(localSpec).toBeNull();
+        expect(localSpec?.configPath).toBe(path.join(projectRoot, '.agents', 'mcp_config.json'));
       });
     });
 
@@ -168,9 +168,9 @@ describe('adapters', () => {
     describe('opencode', () => {
       const adapter = resolveAdapter('opencode')!;
 
-      it('should resolve global path to ~/.opencode/skills', () => {
+      it('should resolve global path to ~/.config/opencode/skills', () => {
         const dir = adapter.resolveSkillsDir({ scope: 'global', projectRoot, homeDir });
-        expect(dir).toBe(path.join(homeDir, '.opencode', 'skills'));
+        expect(dir).toBe(path.join(homeDir, '.config', 'opencode', 'skills'));
       });
 
       it('should resolve local path to .opencode/skills', () => {
@@ -180,7 +180,7 @@ describe('adapters', () => {
 
       it('should resolve command paths', () => {
         expect(adapter.resolveCommandsDir({ scope: 'global', projectRoot, homeDir })).toBe(
-          path.join(homeDir, '.opencode', 'commands'),
+          path.join(homeDir, '.config', 'opencode', 'commands'),
         );
         expect(adapter.resolveCommandsDir({ scope: 'local', projectRoot, homeDir })).toBe(
           path.join(projectRoot, '.opencode', 'commands'),
@@ -190,9 +190,9 @@ describe('adapters', () => {
       it('should resolve MCP config paths', () => {
         const globalSpec = adapter.resolveMcpConfig?.({ scope: 'global', projectRoot, homeDir });
         const localSpec = adapter.resolveMcpConfig?.({ scope: 'local', projectRoot, homeDir });
-        expect(globalSpec?.configPath).toBe(path.join(homeDir, '.opencode', 'mcp.json'));
-        expect(localSpec?.configPath).toBe(path.join(projectRoot, '.opencode', 'mcp.json'));
-        expect(globalSpec?.serversKey).toBe('mcpServers');
+        expect(globalSpec?.configPath).toBe(path.join(homeDir, '.config', 'opencode', 'opencode.json'));
+        expect(localSpec?.configPath).toBe(path.join(projectRoot, 'opencode.json'));
+        expect(globalSpec?.serversKey).toBe('mcp');
       });
     });
 
@@ -256,7 +256,7 @@ describe('adapters', () => {
     it('should resolve opencode agent paths', () => {
       const adapter = resolveAdapter('opencode')!;
       expect(adapter.resolveAgentsDir({ scope: 'global', projectRoot, homeDir })).toBe(
-        path.join(homeDir, '.opencode', 'agents'),
+        path.join(homeDir, '.config', 'opencode', 'agents'),
       );
       expect(adapter.resolveAgentsDir({ scope: 'local', projectRoot, homeDir })).toBe(
         path.join(projectRoot, '.opencode', 'agents'),
@@ -288,8 +288,8 @@ describe('adapters', () => {
 
     it('should resolve claude-code rule paths', () => {
       const adapter = resolveAdapter('claude-code')!;
-      // Global rules handled by GlobalRulesStore (CLAUDE.md), not directory
-      expect(adapter.resolveRulesDir({ scope: 'global', projectRoot, homeDir })).toBe('');
+      // Modular rules coexist with global CLAUDE.md instructions.
+      expect(adapter.resolveRulesDir({ scope: 'global', projectRoot, homeDir })).toBe(path.join(homeDir, '.claude', 'rules'));
       expect(adapter.resolveRulesDir({ scope: 'local', projectRoot, homeDir })).toBe(
         path.join(projectRoot, '.claude', 'rules'),
       );

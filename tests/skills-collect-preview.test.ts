@@ -66,7 +66,7 @@ describe('skills collect preview labels', () => {
     await fs.mkdir(sourceSkillDir, { recursive: true });
     await fs.writeFile(path.join(sourceSkillDir, 'SKILL.md'), '# alpha\n', 'utf8');
 
-    const code = await cmdSkillsCollect([], { target: 'cursor', scope: 'local', cwd: tmpProjectRoot, 'dry-run': true }, { cwd: tmpProjectRoot });
+    const code = await cmdSkillsCollect([], { target: 'cursor', scope: 'local', native: true, cwd: tmpProjectRoot, 'dry-run': true }, { cwd: tmpProjectRoot });
 
     expect(code).toBe(0);
     const options = capturedPromptParams?.options as Array<{ label: string; value: string }>;

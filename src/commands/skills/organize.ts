@@ -4,8 +4,9 @@ import type { CliRunContext } from '../../runner/cli.js';
 import { loadConfig } from '../../core/config.js';
 import { getAdapters, getColoredLabel, type TargetAdapter, type Scope } from '../../targets/adapters.js';
 import { selectTargetAdapters } from '../../targets/select-targets.js';
-import { resolveTargetContext } from '../../util/scope.js';
-import { listDirNames, ensureDir, pathExists, removeDir } from '../../util/fs-utils.js';
+import { ensureDir, pathExists, removeDir } from '../../util/fs-utils.js';
+import { listSkillDirectoryNames, resolveSkillLocationSelection, resolveSkillSurface, resolveSkillTargetLocations } from './path-utils.js';
+import { resolvePathIdentity } from '../../util/path-identity.js';
 import { computeDirHash } from '../../util/hash-dir.js';
 import { copyDir } from '../../util/copy-dir.js';
 import { getSharedSkillDestinations } from '../../util/organize-compat.js';
@@ -41,6 +42,15 @@ export async function cmdSkillsOrganize(positionals: string[], flags: ParsedFlag
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const scopeFlag = typeof flags.scope === 'string' ? flags.scope : undefined;
   const cwdFlag = typeof flags.cwd === 'string' ? flags.cwd : undefined;
+  let surface: ReturnType<typeof resolveSkillSurface>;
+  let selection: ReturnType<typeof resolveSkillLocationSelection>;
+  try {
+    surface = resolveSkillSurface(flags);
+    selection = resolveSkillLocationSelection(flags);
+  } catch (error) {
+    process.stderr.write((error as Error).message + '\n');
+    return 1;
+  }
 
   const adapters = getAdapters();
   const selectedAdapters = await selectTargetAdapters({
@@ -53,24 +63,31 @@ export async function cmdSkillsOrganize(positionals: string[], flags: ParsedFlag
   if (selectedAdapters.length === 0) return 1;
 
   const config = await loadConfig();
+  let targetLocations: Awaited<ReturnType<typeof resolveSkillTargetLocations>>;
+  try {
+    targetLocations = await resolveSkillTargetLocations({
+      adapters: selectedAdapters, config, scopeFlag, cwdFlag, currentCwd: ctx.cwd,
+      surface, selection, operation: 'organize',
+    });
+  } catch (error) {
+    process.stderr.write((error as Error).message + '\n');
+    return 1;
+  }
   const contexts: SkillContext[] = [];
   const skills: TargetSkill[] = [];
-  for (const adapter of selectedAdapters) {
-    const targetConfig = config.targets[adapter.id];
-    const { scope, projectRoot, homeDir } = await resolveTargetContext({
-      scopeFlag,
-      cwdFlag,
-      defaultScope: targetConfig?.defaultScope,
-      currentCwd: ctx.cwd,
-    });
-    const skillsDir = adapter.resolveSkillsDir({ scope, projectRoot, homeDir });
+  const skillPaths = new Set<string>();
+  for (const { adapter, scope, projectRoot, roots } of targetLocations) {
+    const skillsDir = roots[0]!;
     contexts.push({ adapter, scope, projectRoot, skillsDir });
 
-    const names = await listDirNames(skillsDir);
+    const names = await listSkillDirectoryNames(skillsDir);
     for (const name of names) {
       if (name.startsWith('.') && !positionals.includes(name)) continue;
       if (positionals.length > 0 && !positionals.includes(name)) continue;
       const skillPath = path.join(skillsDir, name);
+      const identity = `${name}:${await resolvePathIdentity(skillPath)}`;
+      if (skillPaths.has(identity)) continue;
+      skillPaths.add(identity);
       skills.push({
         name,
         path: skillPath,
@@ -130,7 +147,8 @@ export async function cmdSkillsOrganize(positionals: string[], flags: ParsedFlag
 
     if (sharedItems.length > 0 && sharedDestination && agentsContext) {
       const sharedTargetPath = path.join(agentsContext.skillsDir, name);
-      const agentsItem = sharedItems.find((item) => item.adapter.id === sharedDestination.ownerTarget);
+      const sharedIdentity = await resolvePathIdentity(sharedTargetPath);
+      const agentsItem = sharedItems.find((item) => item.adapter.id === sharedDestination.ownerTarget) ?? sharedItems.find((item) => path.join(path.dirname(item.path), name) === sharedTargetPath);
       const sharedHash = sharedItems[0]!.hash;
 
       if (!agentsItem) {
@@ -151,7 +169,7 @@ export async function cmdSkillsOrganize(positionals: string[], flags: ParsedFlag
                 throw new Error(`Shared destination already exists with different content: ${sharedTargetPath}`);
               }
             }
-            if (source.path !== sharedTargetPath) await removeDir(source.path);
+            if (await resolvePathIdentity(source.path) !== await resolvePathIdentity(sharedTargetPath)) await removeDir(source.path);
           },
         });
       } else {
@@ -168,6 +186,7 @@ export async function cmdSkillsOrganize(positionals: string[], flags: ParsedFlag
       for (const item of sharedItems) {
         if (item.adapter.id === sharedDestination.ownerTarget && agentsItem) continue;
         if (!agentsItem && item === sharedItems[0]) continue;
+        if (await resolvePathIdentity(item.path) === sharedIdentity) continue;
         addEntry({
           name,
           targetLabel: getColoredLabel(item.adapter),
@@ -180,6 +199,7 @@ export async function cmdSkillsOrganize(positionals: string[], flags: ParsedFlag
             if (existingHash !== item.hash) {
               throw new Error(`Shared destination verification failed for ${name}`);
             }
+            if (await resolvePathIdentity(item.path) === await resolvePathIdentity(sharedTargetPath)) return;
             await removeDir(item.path);
           },
         });

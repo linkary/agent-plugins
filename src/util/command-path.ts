@@ -21,6 +21,7 @@ type Action =
   | 'show'
   | 'validate'
   | 'organize'
+  | 'migrate'
   | 'help';
 type Canonical = RootGroup | Action | 'agent';
 

@@ -48,7 +48,7 @@ export async function cmdMcpOrganize(positionals: string[], flags: ParsedFlags, 
 
   for (const server of servers) {
     if (positionals.length > 0 && !positionals.includes(server.name)) continue;
-    const parsed = parseMcpToCanonical(server.def);
+    const parsed = parseMcpToCanonical(server.def, server.adapterId);
     if (!parsed.canonical) {
       entries.push({
         name: server.name,
@@ -92,7 +92,8 @@ export async function cmdMcpOrganize(positionals: string[], flags: ParsedFlags, 
       continue;
     }
 
-    const parsed = parseMcpToCanonical(servers.find((server) => server.name === name && server.adapterId === items[0]!.targetId)!.def);
+    const firstServer = servers.find((server) => server.name === name && server.adapterId === items[0]!.targetId)!;
+    const parsed = parseMcpToCanonical(firstServer.def, firstServer.adapterId);
     const canonical = parsed.canonical;
     if (!canonical) continue;
 

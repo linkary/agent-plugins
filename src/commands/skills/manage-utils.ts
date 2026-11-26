@@ -1,8 +1,26 @@
 import path from 'node:path';
 import { getColoredLabel, getAdapters, type TargetAdapter, type Scope } from '../../targets/adapters.js';
-import { listDirNames, pathExists } from '../../util/fs-utils.js';
-import { resolveTargetContext } from '../../util/scope.js';
+import { pathExists } from '../../util/fs-utils.js';
+import { listSkillDirectoryNames, resolveSkillLocationSelection, resolveSkillTargetLocations } from './path-utils.js';
+import { resolvePathIdentity } from '../../util/path-identity.js';
+import type { ResolveParams } from '../../targets/adapter-base.js';
 import type { ConfigV1 } from '../../core/config.js';
+import type { SkillLocationContext, SkillLocationSelection } from '../../util/skill-location-policy.js';
+
+type LocationOptions = {
+  shared?: boolean;
+  native?: boolean;
+  selection?: SkillLocationSelection;
+  execution?: SkillLocationContext['execution'];
+};
+
+function managementSelection(options: LocationOptions): SkillLocationSelection {
+  const flagSelection = resolveSkillLocationSelection({ shared: options.shared ?? false, native: options.native ?? false });
+  if (options.selection !== undefined && flagSelection !== 'auto' && options.selection !== flagSelection) {
+    throw new Error('Conflicting skills location selections.');
+  }
+  return options.selection ?? flagSelection;
+}
 
 // ─── Target skill browsing ─────────────────────────────────────────────
 
@@ -13,6 +31,7 @@ export type TargetSkill = {
   adapterLabel: string;
   scope: Scope;
   projectRoot?: string;
+  bindings?: Array<{ adapterId: string; scope: Scope; projectRoot?: string }>;
 };
 
 /**
@@ -24,33 +43,42 @@ export async function gatherTargetSkills(params: {
   scopeFlag?: string;
   cwdFlag?: string;
   currentCwd: string;
-}): Promise<TargetSkill[]> {
-  const { adapters, config, scopeFlag, cwdFlag, currentCwd } = params;
+  surface?: ResolveParams['surface'];
+  operation?: 'show' | 'rm';
+} & LocationOptions): Promise<TargetSkill[]> {
+  const locations = await resolveSkillTargetLocations({
+    ...params,
+    selection: managementSelection(params),
+    operation: params.operation ?? 'show',
+  });
   const allSkills: TargetSkill[] = [];
+  const seenPaths = new Map<string, TargetSkill>();
 
-  for (const adapter of adapters) {
-    const targetConfig = config.targets[adapter.id];
-
-    // 为每个适配器解析上下文
-    const { scope, projectRoot, homeDir } = await resolveTargetContext({
-      scopeFlag,
-      cwdFlag,
-      defaultScope: targetConfig?.defaultScope,
-      currentCwd,
-    });
-
-    const skillsDir = adapter.resolveSkillsDir({ scope, projectRoot, homeDir });
-    const skills = await listDirNames(skillsDir);
+  for (const { adapter, scope, projectRoot, roots } of locations) {
+    const skillsDir = roots[0]!;
+    const skills = await listSkillDirectoryNames(skillsDir);
 
     for (const name of skills) {
-      allSkills.push({
+      const skillPath = path.join(skillsDir, name);
+      const identity = `${name}:${await resolvePathIdentity(skillPath)}`;
+      const binding = { adapterId: adapter.id, scope, projectRoot: scope === 'local' ? projectRoot : undefined };
+      const existing = seenPaths.get(identity);
+      if (existing) {
+        existing.bindings!.push(binding);
+        existing.adapterLabel += ` / ${getColoredLabel(adapter)}`;
+        continue;
+      }
+      const entry: TargetSkill = {
         name,
-        path: path.join(skillsDir, name),
+        path: skillPath,
         adapterId: adapter.id,
         adapterLabel: getColoredLabel(adapter),
         scope,
         projectRoot: scope === 'local' ? projectRoot : undefined,
-      });
+        bindings: [binding],
+      };
+      seenPaths.set(identity, entry);
+      allSkills.push(entry);
     }
   }
 
@@ -66,6 +94,7 @@ export type SyncedCopy = {
   adapterLabel: string;
   scope: Scope;
   projectRoot?: string;
+  bindings?: Array<{ adapterId: string; scope: Scope; projectRoot?: string }>;
 };
 
 /**
@@ -76,33 +105,44 @@ export async function findSyncedCopies(params: {
   skillNames: string[];
   config: ConfigV1;
   currentCwd: string;
-}): Promise<SyncedCopy[]> {
-  const { skillNames, config, currentCwd } = params;
-  const adapters = getAdapters();
+  surface?: ResolveParams['surface'];
+  adapters?: TargetAdapter[];
+} & LocationOptions): Promise<SyncedCopy[]> {
+  const { skillNames } = params;
+  const locations = await resolveSkillTargetLocations({
+    ...params,
+    adapters: params.adapters ?? getAdapters(),
+    selection: managementSelection(params),
+    operation: 'rm',
+  });
   const copies: SyncedCopy[] = [];
+  const seenPaths = new Map<string, SyncedCopy>();
 
-  for (const adapter of adapters) {
-    const targetConfig = config.targets[adapter.id];
-
-    // 默认只检查 global scope（local scope 需要项目上下文，manage 通常在全局操作）
-    const { scope, projectRoot, homeDir } = await resolveTargetContext({
-      defaultScope: targetConfig?.defaultScope ?? 'global',
-      currentCwd,
-    });
-
-    const skillsDir = adapter.resolveSkillsDir({ scope, projectRoot, homeDir });
+  for (const { adapter, scope, projectRoot, roots } of locations) {
+    const skillsDir = roots[0]!;
 
     for (const name of skillNames) {
       const skillPath = path.join(skillsDir, name);
       if (await pathExists(skillPath)) {
-        copies.push({
+        const identity = `${name}:${await resolvePathIdentity(skillPath)}`;
+        const binding = { adapterId: adapter.id, scope, projectRoot: scope === 'local' ? projectRoot : undefined };
+        const existing = seenPaths.get(identity);
+        if (existing) {
+          existing.bindings!.push(binding);
+          existing.adapterLabel += ` / ${getColoredLabel(adapter)}`;
+          continue;
+        }
+        const copy: SyncedCopy = {
           skillName: name,
           path: skillPath,
           adapterId: adapter.id,
           adapterLabel: getColoredLabel(adapter),
           scope,
           projectRoot: scope === 'local' ? projectRoot : undefined,
-        });
+          bindings: [binding],
+        };
+        seenPaths.set(identity, copy);
+        copies.push(copy);
       }
     }
   }

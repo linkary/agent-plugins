@@ -181,11 +181,19 @@ export async function detectTargetCommands(targetDir: string): Promise<TargetCom
   if (!(await pathExists(targetDir))) return [];
 
   const entries = await fs.readdir(targetDir, { withFileTypes: true });
-  const dirNames = new Set(entries.filter((e) => e.isDirectory()).map((e) => e.name));
+  const classifiedEntries = await Promise.all(entries.map(async (entry) => {
+    if (!entry.isSymbolicLink()) return { entry, stat: entry };
+    const stat = await fs.stat(path.join(targetDir, entry.name)).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    });
+    return { entry, stat };
+  }));
+  const dirNames = new Set(classifiedEntries.filter(({ stat }) => stat?.isDirectory()).map(({ entry }) => entry.name));
   const result: TargetCommandEntry[] = [];
 
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
+  for (const { entry, stat } of classifiedEntries) {
+    if (!stat?.isFile()) continue;
     if (!entry.name.endsWith('.md')) continue;
     const name = entry.name.slice(0, -3);
     if (!name) continue;

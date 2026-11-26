@@ -35,17 +35,24 @@ export const CLI_OPTIONS = {
     desc: 'Target tools (cursor|codex|claude-code|antigravity|agents|opencode|qoder|qodercli|all); "all" = installed only, add -A for every known target',
   },
   'all-targets': { short: 'A', desc: 'Include all known targets, not just installed ones (also widens "--target all")' },
-  scope: { arg: '<scope>', desc: 'Scope: global (default) or local' },
+  scope: { arg: '<scope>', desc: 'Scope: local or global (target defaults apply)' },
+  surface: { arg: '<surface>', desc: 'Antigravity skills surface: app (default), ide, or cli' },
+  legacy: { desc: 'Collect from a target\'s legacy locations instead of its current bindings' },
+  shared: { desc: 'Use .agents/skills when supported by this client and scope (alias: --share)' },
+  share: { desc: 'Alias for --shared' },
+  native: { desc: 'Use the client\'s current official skills directory instead of the shared-first default' },
+  from: { arg: '<tools>', desc: 'Source tools for skills path migration (e.g. codex,opencode)' },
+  mode: { arg: '<mode>', desc: 'Skills path migration: link (default), copy, or move; replaced sources are backed up' },
   global: { short: 'g', desc: 'Alias for --scope=global' },
   local: { short: 'l', desc: 'Alias for --scope=local' },
   name: { short: 'n', arg: '<name>', desc: 'Override skill name' },
-  type: { arg: '<type>', desc: 'MCP transport type (stdio|sse|http|ws)' },
+  type: { arg: '<type>', desc: 'MCP transport type (stdio|sse|http|streamable-http|ws)' },
   command: { arg: '<cmd>', desc: 'MCP stdio command' },
   args: { arg: '<args>', desc: 'MCP stdio args (space-separated)' },
-  url: { arg: '<url>', desc: 'MCP server URL (for sse/http/ws)' },
+  url: { arg: '<url>', desc: 'MCP server URL (for sse/http/streamable-http/ws)' },
   ref: { arg: '<ref>', desc: 'Git ref (branch/tag/commit)' },
   cwd: { short: 'C', arg: '<dir>', desc: 'Override project directory for local scope' },
-  all: { short: 'a', desc: 'Apply to all skills' },
+  all: { short: 'a', desc: 'Apply to all items' },
   limit: { arg: '<n>', desc: 'Max number of remote results (find only)' },
   offline: { desc: 'Disable remote network search in find' },
   verbose: { short: 'v', desc: 'Show detailed output' },
@@ -63,7 +70,7 @@ export const SUBCOMMANDS = {
     desc: 'Remove skill(s)',
     args: '[skill...]',
     aliases: ['remove', 'del', 'delete'],
-    options: ['target', 'scope', 'global', 'local', 'cwd', 'dry-run', 'all-targets'],
+    options: ['target', 'scope', 'global', 'local', 'surface', 'shared', 'native', 'cwd', 'dry-run', 'all-targets'],
   },
   update: {
     desc: 'Update skill(s) from original source',
@@ -75,13 +82,18 @@ export const SUBCOMMANDS = {
     desc: 'Sync central skills → target tools',
     args: '[skill...]',
     aliases: ['sy'],
-    options: ['target', 'scope', 'force', 'dry-run', 'cwd', 'all-targets'],
+    options: ['target', 'scope', 'surface', 'shared', 'native', 'force', 'dry-run', 'cwd', 'all-targets'],
   },
   collect: {
     desc: 'Collect skills from target tools → central',
     args: '[skill...]',
     aliases: ['col', 'c'],
-    options: ['target', 'scope', 'all', 'force', 'dry-run', 'all-targets'],
+    options: ['target', 'scope', 'surface', 'shared', 'native', 'legacy', 'cwd', 'all', 'force', 'dry-run', 'all-targets'],
+  },
+  migrate: {
+    desc: 'Relocate native/legacy skill packages to the shared-first or explicitly selected location',
+    args: '[skill...]',
+    options: ['from', 'scope', 'global', 'local', 'surface', 'shared', 'native', 'cwd', 'mode', 'all', 'dry-run', 'all-targets'],
   },
   find: {
     desc: 'Find skills by keyword (local + remote)',
@@ -98,13 +110,13 @@ export const SUBCOMMANDS = {
     desc: 'Browse and inspect skills',
     args: '[skill]',
     aliases: ['info', 's'],
-    options: ['target', 'scope', 'global', 'local', 'cwd', 'all-targets'],
+    options: ['target', 'scope', 'global', 'local', 'surface', 'shared', 'native', 'cwd', 'all-targets'],
   },
   organize: {
     desc: 'Organize duplicate skills across target tools',
     args: '[skill...]',
     aliases: ['o'],
-    options: ['target', 'scope', 'force', 'dry-run', 'cwd', 'all-targets'],
+    options: ['target', 'scope', 'surface', 'shared', 'native', 'force', 'dry-run', 'cwd', 'all-targets'],
   },
 } as const satisfies Record<string, SubcommandDef>;
 
@@ -167,6 +179,11 @@ export const AGENT_SUBCOMMANDS = {
 
 /** Subcommands under `commands` */
 export const COMMAND_SUBCOMMANDS = {
+  migrate: {
+    desc: 'Convert central commands to central skills; --target chooses client metadata, originals retained',
+    args: '[command...]',
+    options: ['target', 'name', 'all', 'force', 'dry-run'],
+  },
   add: {
     desc: 'Add command from git URL or local path',
     args: '<source>',
@@ -308,7 +325,7 @@ export const MCP_SUBCOMMANDS = {
     desc: 'Collect MCP servers from target tool configs → central',
     args: '[server...]',
     aliases: ['col', 'c'],
-    options: ['target', 'scope', 'all', 'force', 'dry-run', 'all-targets'],
+    options: ['target', 'scope', 'legacy', 'cwd', 'all', 'force', 'dry-run', 'all-targets'],
   },
   find: {
     desc: 'Find MCP servers by keyword (local + remote)',

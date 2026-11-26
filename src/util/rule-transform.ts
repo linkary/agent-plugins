@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { parseDocument } from 'yaml';
 import type { TargetId } from '../targets/adapters.js';
 import { normalizeRulePath } from './rule-utils.js';
 
 export type RuleFrontmatterValue = string | boolean | string[];
-export type RuleFormat = 'cursor-mdc' | 'claude-md';
+export type RuleFormat = 'cursor-mdc' | 'claude-md' | 'qoder-md' | 'antigravity-md' | 'canonical-md';
+export type RuleActivation = 'always_on' | 'model_decision' | 'glob' | 'manual';
 export type RuleCapability =
   | { kind: 'prompt'; format: RuleFormat; extension: '.mdc' | '.md' }
   | { kind: 'exec'; extension: '.rules'; reason: string }
@@ -16,6 +18,7 @@ export type CanonicalRule = {
   description?: string;
   paths: string[];
   alwaysApply?: boolean;
+  activation?: RuleActivation;
   extra: Record<string, RuleFrontmatterValue>;
 };
 
@@ -27,73 +30,49 @@ type ParsedFrontmatter = {
 const RULE_EXT_RE = /\.(md|mdc)$/i;
 
 function stripQuotes(value: string): string {
+  if (value.startsWith('"') && value.endsWith('"')) {
+    try { return JSON.parse(value) as string; } catch { /* Accept legacy YAML scalars below. */ }
+  }
   return value.replace(/^["']|["']$/g, '');
 }
 
-function parseScalar(value: string): string | boolean {
-  const lowered = value.trim().toLowerCase();
-  if (lowered === 'true') return true;
-  if (lowered === 'false') return false;
-  return stripQuotes(value.trim());
-}
-
-function parseInlineArray(value: string): string[] | null {
-  const match = value.match(/^\[(.*)\]$/);
-  if (!match) return null;
-  return match[1]!
-    .split(',')
-    .map((item) => stripQuotes(item.trim()))
-    .filter(Boolean);
+function splitCommaList(value: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let quote = '';
+  let depth = 0;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i]!;
+    if (quote) { if (ch === quote && value[i - 1] !== '\\') quote = ''; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '{' || ch === '[' || ch === '(') depth++;
+    if (ch === '}' || ch === ']' || ch === ')') depth--;
+    if (ch === ',' && depth === 0) { parts.push(value.slice(start, i)); start = i + 1; }
+  }
+  parts.push(value.slice(start));
+  return parts.map((item) => stripQuotes(item.trim())).filter(Boolean);
 }
 
 function parseFrontmatter(content: string): ParsedFrontmatter {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
   if (!match) return { attrs: {}, body: content };
-
+  const document = parseDocument(match[1]!);
+  if (document.errors.length > 0) throw new Error(`Invalid rule YAML frontmatter: ${document.errors.map((error) => error.message).join('; ')}`);
+  const values = document.toJSON() as unknown;
+  if (values === null) return { attrs: {}, body: content.slice(match[0].length) };
+  if (typeof values !== 'object' || Array.isArray(values)) throw new Error('Rule frontmatter must be a YAML mapping');
   const attrs: Record<string, RuleFrontmatterValue> = {};
-  const lines = match[1]!.split('\n');
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i]!;
-    const kv = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
-    if (!kv) {
-      i++;
-      continue;
-    }
-
-    const key = kv[1]!;
-    const rawValue = kv[2]!.trim();
-    if (!rawValue) {
-      const list: string[] = [];
-      let j = i + 1;
-      while (j < lines.length) {
-        const item = lines[j]!.match(/^\s*-\s+(.+)$/);
-        if (!item) break;
-        list.push(stripQuotes(item[1]!.trim()));
-        j++;
-      }
-      if (list.length > 0) attrs[key] = list;
-      i = j;
-      continue;
-    }
-
-    const inlineArray = parseInlineArray(rawValue);
-    if (inlineArray) {
-      attrs[key] = inlineArray;
-      i++;
-      continue;
-    }
-    attrs[key] = parseScalar(rawValue);
-    i++;
+  for (const [key, value] of Object.entries(values)) {
+    if (typeof value === 'string' || typeof value === 'boolean' || (Array.isArray(value) && value.every((item) => typeof item === 'string'))) attrs[key] = value;
+    else throw new Error(`Unsupported rule metadata ${key}: conversion requires string, boolean, or string-list values. Keep this rule in its native format.`);
   }
-
   return { attrs, body: content.slice(match[0].length) };
 }
 
 function formatYamlScalar(value: string | boolean): string {
   if (typeof value === 'boolean') return value ? 'true' : 'false';
   if (value === '') return '""';
-  if (/[:#[\]{}]|^\s|\s$/.test(value)) return JSON.stringify(value);
+  if (/[:#[\]{}\n\r]|^[*!&@>|%`]|^\s|\s$|^(?:true|false|null|~|[-+]?\d)/i.test(value)) return JSON.stringify(value);
   return value;
 }
 
@@ -139,10 +118,12 @@ export function getRuleCapability(target: TargetId): RuleCapability {
     case 'cursor':
       return { kind: 'prompt', format: 'cursor-mdc', extension: '.mdc' };
     case 'claude-code':
+      return { kind: 'prompt', format: 'claude-md', extension: '.md' };
     case 'qoder':
     case 'qodercli':
+      return { kind: 'prompt', format: 'qoder-md', extension: '.md' };
     case 'antigravity':
-      return { kind: 'prompt', format: 'claude-md', extension: '.md' };
+      return { kind: 'prompt', format: 'antigravity-md', extension: '.md' };
     case 'codex':
       return {
         kind: 'exec',
@@ -157,26 +138,55 @@ export function getRuleCapability(target: TargetId): RuleCapability {
   }
 }
 
-export function parseRuleToCanonical(rulePath: string, content: string): CanonicalRule {
+export function parseRuleToCanonical(rulePath: string, content: string, target?: TargetId): CanonicalRule {
   const parsed = parseFrontmatter(content);
   const raw = { ...parsed.attrs };
+  for (const key of ['ap_id', 'description', 'trigger', 'ap_activation']) {
+    if (raw[key] !== undefined && typeof raw[key] !== 'string') throw new Error(`Rule metadata ${key} must be a string in ${rulePath}`);
+  }
+  if (raw.alwaysApply !== undefined && typeof raw.alwaysApply !== 'boolean') throw new Error(`Rule metadata alwaysApply must be a boolean in ${rulePath}`);
+  for (const key of ['paths', 'globs', 'glob']) {
+    if (raw[key] !== undefined && typeof raw[key] !== 'string' && !Array.isArray(raw[key])) throw new Error(`Rule metadata ${key} must be a string or string list in ${rulePath}`);
+  }
   const apId = asString(raw.ap_id);
   delete raw.ap_id;
 
   const description = asString(raw.description);
   delete raw.description;
 
-  const cursorPaths = asStringArray(raw.globs);
+  const globValue = raw.globs ?? raw.glob;
+  const globPaths = Array.isArray(globValue) ? asStringArray(globValue) : splitCommaList(asString(globValue) ?? '');
   delete raw.globs;
+  delete raw.glob;
   const claudePaths = asStringArray(raw.paths);
   delete raw.paths;
-  const paths = cursorPaths.length > 0 ? cursorPaths : claudePaths;
+  const paths = globPaths.length > 0 ? globPaths : claudePaths;
 
   const alwaysApply = asBoolean(raw.alwaysApply);
   delete raw.alwaysApply;
 
+  const trigger = asString(raw.trigger);
+  const explicitActivation = asString(raw.ap_activation);
+  delete raw.trigger;
+  delete raw.ap_activation;
+  const validActivations: string[] = ['always_on', 'model_decision', 'glob', 'manual'];
+  if ((trigger && !validActivations.includes(trigger)) || (target === 'antigravity' && !trigger)) {
+    throw new Error(`Invalid or missing Antigravity trigger in ${rulePath}`);
+  }
+  if (explicitActivation && !validActivations.includes(explicitActivation)) throw new Error(`Invalid ap_activation in ${rulePath}`);
+  const qoderNative = target === 'qoder' || target === 'qodercli';
+  const cursorLike = target === 'cursor' || /\.mdc$/i.test(rulePath) || typeof alwaysApply === 'boolean';
+  // Qoder's description does not select activation, and false means manual even
+  // when the file retains patterns. Explicit trigger has priority in all cases.
+  const inferredActivation: RuleActivation = qoderNative
+    ? alwaysApply === true ? 'always_on' : alwaysApply === false ? 'manual' : claudePaths.length > 0 ? 'glob' : 'always_on'
+    : alwaysApply === true ? 'always_on' : paths.length > 0 ? 'glob' : cursorLike ? description ? 'model_decision' : 'manual' : 'always_on';
+  const activation = (explicitActivation ?? trigger ?? inferredActivation) as RuleActivation;
+  if (activation === 'glob' && paths.length === 0) throw new Error(`Rule trigger glob requires globs or paths in ${rulePath}`);
+  if (activation === 'model_decision' && !description) throw new Error(`Rule trigger model_decision requires description in ${rulePath}`);
+
   const id = canonicalRuleIdFromPath(apId ?? rulePath);
-  const body = parsed.body || '';
+  const body = (parsed.body || '').replace(/\r\n/g, '\n').replace(/^\n/, '');
 
   // Keep unknown frontmatter keys for round-trip stability.
   const extra: Record<string, RuleFrontmatterValue> = {};
@@ -192,6 +202,7 @@ export function parseRuleToCanonical(rulePath: string, content: string): Canonic
     description,
     paths,
     alwaysApply,
+    activation,
     extra,
     // format intentionally inferred/consumed here to normalize content semantics
   };
@@ -200,25 +211,50 @@ export function parseRuleToCanonical(rulePath: string, content: string): Canonic
 export function serializeCanonicalRule(
   rule: CanonicalRule,
   targetFormat: RuleFormat,
-): { relativePath: string; content: string; lossy: boolean } {
+): { relativePath: string; content: string; lossy: boolean; lossyReasons: string[] } {
   const attrs: Record<string, RuleFrontmatterValue> = {
     ap_id: rule.id,
     ...rule.extra,
   };
 
+  delete attrs.trigger;
+  delete attrs.glob;
+  delete attrs.globs;
+  delete attrs.paths;
+  delete attrs.alwaysApply;
+  delete attrs.ap_activation;
+  const activation = rule.activation ?? (rule.alwaysApply === true ? 'always_on' : rule.paths.length > 0 ? 'glob' : 'always_on');
+  const lossyReasons: string[] = [];
   if (rule.description) attrs.description = rule.description;
-  if (rule.paths.length > 0) {
-    if (targetFormat === 'cursor-mdc') attrs.globs = [...rule.paths];
-    else attrs.paths = [...rule.paths];
+  if (targetFormat === 'antigravity-md') {
+    attrs.trigger = activation;
+    if (rule.paths.length > 0) attrs.globs = rule.paths.join(', ');
+  } else if (targetFormat === 'qoder-md') {
+    attrs.trigger = activation;
+    if (rule.paths.length > 0) attrs.glob = [...rule.paths];
+  } else if (targetFormat === 'cursor-mdc') {
+    attrs.alwaysApply = activation === 'always_on';
+    if (rule.paths.length > 0) attrs.globs = [...rule.paths];
+    if (activation === 'manual' && rule.description) lossyReasons.push('Manual activation with description cannot be preserved by this rules format');
+  } else if (targetFormat === 'claude-md') {
+    if (activation === 'model_decision' || activation === 'manual') lossyReasons.push(`Claude rules cannot preserve ${activation} activation`);
+    if (rule.paths.length > 0) attrs.paths = [...rule.paths];
+    if (activation === 'always_on' && rule.paths.length > 0) lossyReasons.push('Claude paths would narrow an always-on rule');
+  } else {
+    attrs.ap_activation = activation;
+    if (rule.paths.length > 0) attrs.paths = [...rule.paths];
+    if (typeof rule.alwaysApply === 'boolean') attrs.alwaysApply = rule.alwaysApply;
   }
-  if (typeof rule.alwaysApply === 'boolean') attrs.alwaysApply = rule.alwaysApply;
+  if (activation === 'model_decision' && !rule.description) lossyReasons.push('model_decision activation requires description');
+  if (activation === 'glob' && rule.paths.length === 0) lossyReasons.push('glob activation requires file patterns');
+  if (targetFormat === 'antigravity-md' && rule.id.includes('/') && /@\[[^\]]*\]\((?!\/|~)[^)]+\)/.test(rule.body)) lossyReasons.push('Flattening a nested rule would change its relative file includes');
 
   const extension = targetFormat === 'cursor-mdc' ? '.mdc' : '.md';
-  const relativePath = `${rule.id}${extension}`;
+  const relativePath = `${targetFormat === 'antigravity-md' ? encodeURIComponent(rule.id) : rule.id}${extension}`;
   let body = rule.body;
   if (!body.startsWith('\n')) body = `\n${body}`;
   const content = `${formatFrontmatter(attrs)}${body}`.replace(/\n+$/, '\n');
-  return { relativePath, content, lossy: false };
+  return { relativePath, content, lossy: lossyReasons.length > 0, lossyReasons };
 }
 
 export function selectPreferredRulePathsForTarget(paths: string[], targetFormat: RuleFormat): string[] {
@@ -254,7 +290,7 @@ export function computeCanonicalRuleHash(rule: CanonicalRule): string {
     body: rule.body,
     description: rule.description ?? '',
     paths: [...rule.paths].sort(),
-    alwaysApply: rule.alwaysApply ?? null,
+    activation: rule.activation ?? (rule.alwaysApply === true ? 'always_on' : rule.paths.length > 0 ? 'glob' : 'always_on'),
     extra: Object.fromEntries(Object.entries(rule.extra).sort(([a], [b]) => a.localeCompare(b))),
   };
   return computeRuleContentHash(JSON.stringify(normalized));

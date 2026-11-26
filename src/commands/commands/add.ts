@@ -31,6 +31,8 @@ import {
 import { parseCommandMeta } from '../../util/command-meta.js';
 import type { ParsedFlags } from '../../util/options.js';
 import type { CliRunContext } from '../../runner/cli.js';
+import { assertArtifactName } from '../../util/artifact-name.js';
+import { assertSafeSkillDestination, assertSafeSkillReplacement } from '../../util/skill-transfer.js';
 
 // ─── 扫描源目录中的命令 ────────────────────────────────────────────────────
 
@@ -86,12 +88,27 @@ async function scanCommandsInDir(searchDir: string): Promise<ScannedCommand[]> {
 
 // ─── 复制命令到中央存储 ────────────────────────────────────────────────────
 
+async function assertSafeCommandCopy(cmd: ScannedCommand, destRoot: string): Promise<void> {
+  assertArtifactName(cmd.name, 'command');
+  const destinations = [path.join(destRoot, cmd.name), path.join(destRoot, `${cmd.name}.md`)];
+  const sources = cmd.form === 'directory'
+    ? [cmd.srcDir]
+    : [cmd.mdPath, ...(cmd.resourceDirPath ? [cmd.resourceDirPath] : [])];
+  for (const destination of destinations) {
+    await assertSafeSkillDestination(destination, [destRoot], 'commands');
+    for (const source of sources) {
+      await assertSafeSkillReplacement(source, destination, [destRoot], 'commands');
+    }
+  }
+}
+
 async function copyCommandToCentral(
   cmd: ScannedCommand,
   destRoot: string,
   dryRun: boolean,
   force: boolean,
 ): Promise<boolean> {
+  await assertSafeCommandCopy(cmd, destRoot);
   const destDirPath = path.join(destRoot, cmd.name);
   const destFilePath = path.join(destRoot, `${cmd.name}.md`);
 
@@ -179,6 +196,7 @@ async function compareCommandStatus(
   centralForm: 'directory' | 'file' | null,
 ): Promise<CompareStatus> {
   const name = scanned.name;
+  await assertSafeCommandCopy(scanned, path.join(getApgHomeDir(), 'commands'));
   if (!centralForm) return 'new';
 
   const srcHash =
@@ -208,7 +226,7 @@ async function compareCommandStatus(
 
 // ─── Entry point ───────────────────────────────────────────────────────────
 
-export async function cmdCommandsAdd(positionals: string[], flags: ParsedFlags, _ctx: CliRunContext) {
+export async function cmdCommandsAdd(positionals: string[], flags: ParsedFlags, ctx: CliRunContext) {
   let source = positionals[0];
   if (!source) {
     process.stderr.write('Usage: ap commands add <git-url|owner/repo|local-path> [--name <cmd>] [--ref <ref>] [--force]\n');
@@ -218,6 +236,7 @@ export async function cmdCommandsAdd(positionals: string[], flags: ParsedFlags, 
   await ensureCentralCommandStore();
 
   const nameFlag = typeof flags.name === 'string' ? flags.name : undefined;
+  if (nameFlag !== undefined) assertArtifactName(nameFlag, 'command');
   const refFlag = typeof flags.ref === 'string' ? flags.ref : undefined;
   const dryRun = flags['dry-run'] === true;
   const force = flags.force === true || flags.overwrite === true;
@@ -389,7 +408,7 @@ export async function cmdCommandsAdd(positionals: string[], flags: ParsedFlags, 
   }
 
   // ── 本地路径处理 ──
-  const srcPath = path.resolve(source);
+  const srcPath = path.resolve(ctx.cwd, source);
   if (!(await pathExists(srcPath))) {
     process.stderr.write(`Source path not found: ${srcPath}\n`);
     return 1;
@@ -424,6 +443,7 @@ export async function cmdCommandsAdd(positionals: string[], flags: ParsedFlags, 
       mdPath: srcPath,
       resourceDirPath: hasResourceDir ? resourceDirPath : undefined,
     };
+    await assertSafeCommandCopy(scannedCommand, destRoot);
 
     if (centralForm) {
       const rawContentStatus = await compareCommandStatus(scannedCommand, path.dirname(srcPath), centralForm);
@@ -471,6 +491,7 @@ export async function cmdCommandsAdd(positionals: string[], flags: ParsedFlags, 
       }
     }
 
+    await assertSafeCommandCopy(renameCommand(scannedCommand, targetName), destRoot);
     if (dryRun) {
       process.stdout.write(`[dry-run] add ${targetName} (file) -> ${destFilePath}\n`);
       return 0;

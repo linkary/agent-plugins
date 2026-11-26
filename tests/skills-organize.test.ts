@@ -57,7 +57,7 @@ describe('skills organize', () => {
 
     const code = await cmdSkillsOrganize(
       [],
-      { target: 'agents,cursor', scope: 'local', 'dry-run': true },
+      { target: 'agents,cursor', scope: 'local', native: true, 'dry-run': true },
       { cwd: tmpProjectRoot },
     );
 
@@ -72,7 +72,7 @@ describe('skills organize', () => {
 
     const code = await cmdSkillsOrganize(
       [],
-      { target: 'agents,cursor', scope: 'local', force: true },
+      { target: 'agents,cursor', scope: 'local', native: true, force: true },
       { cwd: tmpProjectRoot },
     );
 
@@ -86,7 +86,7 @@ describe('skills organize', () => {
 
     const code = await cmdSkillsOrganize(
       [],
-      { target: 'agents,cursor', scope: 'local', force: true },
+      { target: 'agents,cursor', scope: 'local', native: true, force: true },
       { cwd: tmpProjectRoot },
     );
 
@@ -96,19 +96,19 @@ describe('skills organize', () => {
 
   it('reports non-shared duplicates without removing them', async () => {
     await writeSkill(path.join(tmpProjectRoot, '.cursor', 'skills', 'reviewer'), '# shared');
-    await writeSkill(path.join(tmpProjectRoot, '.codex', 'skills', 'reviewer'), '# shared');
+    await writeSkill(path.join(tmpProjectRoot, '.agents', 'skills', 'reviewer'), '# shared');
     await writeSkill(path.join(tmpProjectRoot, '.claude', 'skills', 'reviewer'), '# shared');
 
     const code = await cmdSkillsOrganize(
       [],
-      { target: 'cursor,codex,claude-code', scope: 'local', force: true },
+      { target: 'cursor,codex,claude-code', scope: 'local', native: true, force: true },
       { cwd: tmpProjectRoot },
     );
 
     expect(code).toBe(0);
     expect(stripAnsi(capturedStdout)).toContain('No safe skills mutations are available');
     expect(await fs.access(path.join(tmpProjectRoot, '.cursor', 'skills', 'reviewer')).then(() => true).catch(() => false)).toBe(true);
-    expect(await fs.access(path.join(tmpProjectRoot, '.codex', 'skills', 'reviewer')).then(() => true).catch(() => false)).toBe(true);
+    expect(await fs.access(path.join(tmpProjectRoot, '.agents', 'skills', 'reviewer')).then(() => true).catch(() => false)).toBe(true);
     expect(await fs.access(path.join(tmpProjectRoot, '.claude', 'skills', 'reviewer')).then(() => true).catch(() => false)).toBe(true);
     expect(capturedStderr).toBe('');
   });

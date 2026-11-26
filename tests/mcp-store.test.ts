@@ -77,6 +77,17 @@ describe('mcp-store', () => {
       const result = await readCentralMcpServer('deepwiki');
       expect(result).toEqual(sseDef);
     });
+
+    it('corrupt central definitions cannot be treated as missing or overwritten', async () => {
+      await fs.mkdir(path.join(tmpDir, 'mcp'), { recursive: true });
+      const filePath = path.join(tmpDir, 'mcp', 'broken.json');
+      for (const raw of ['not json', 'null', '[]']) {
+        await fs.writeFile(filePath, raw);
+        await expect(readCentralMcpServer('broken')).rejects.toThrow('central MCP definition');
+        await expect(writeCentralMcpServer('broken', stdioDef)).rejects.toThrow('central MCP definition');
+        expect(await fs.readFile(filePath, 'utf8')).toBe(raw);
+      }
+    });
   });
 
   describe('writeCentralMcpServer', () => {

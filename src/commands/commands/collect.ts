@@ -12,7 +12,8 @@ import {
   detectCommandForm,
 } from '../../core/command-store.js';
 import { getCentralCommandsDir } from '../../util/apg-paths.js';
-import { loadSyncState, makeContextId, saveSyncState } from '../../core/sync-state.js';
+import { loadSyncState, saveSyncState } from '../../core/sync-state.js';
+import { makeCommandContextId } from '../../util/command-binding.js';
 import {
   type Scope,
   filterCommandAdapters,
@@ -197,10 +198,12 @@ export async function cmdCommandsCollect(
       });
     }
 
-    const contextId = makeContextId({
+    const contextId = await makeCommandContextId({
       target: c.adapter.id,
       scope: c.scope,
       projectRoot: c.scope === 'local' ? c.projectRoot : undefined,
+      commandsDir: c.sourceCommandsDir,
+      name: c.name,
     });
     const baselineHash = syncState.contexts[contextId]?.commands?.[c.name]?.hash;
     const status = classifySyncStatus({ destExists: existingForm !== null, srcHash, destHash, baselineHash });
@@ -381,10 +384,12 @@ export async function cmdCommandsCollect(
       continue;
     }
 
-    const contextId = makeContextId({
+    const contextId = await makeCommandContextId({
       target: adapter.id,
       scope,
       projectRoot: scope === 'local' ? projectRoot : undefined,
+      commandsDir: cmd.sourceCommandsDir,
+      name,
     });
     const context =
       syncState.contexts[contextId] ??

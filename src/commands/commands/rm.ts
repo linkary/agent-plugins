@@ -8,8 +8,9 @@ import {
 } from '../../core/command-store.js';
 import { loadConfig } from '../../core/config.js';
 import { loadRegistry, saveRegistry, normalizeRepoUrl, removeCommandFromRepo } from '../../core/registry.js';
-import { loadSyncState, makeContextId, saveSyncState } from '../../core/sync-state.js';
+import { loadSyncState, clearSyncItemForContext, saveSyncState } from '../../core/sync-state.js';
 import { pathExists, removeDir, ensureDir } from '../../util/fs-utils.js';
+import { assertArtifactName } from '../../util/artifact-name.js';
 import {
   filterCommandAdapters,
   getAdapters,
@@ -81,6 +82,7 @@ export async function cmdCommandsRemove(positionals: string[], flags: ParsedFlag
   }
 
   // 从目标工具中移除
+  for (const name of args) assertArtifactName(name, 'command');
   if (targetFlag) {
     return await removeFromTargetDirect(args, targetFlag, flags, ctx, dryRun);
   }
@@ -273,13 +275,13 @@ async function promptCascadeDelete(
       await removeDir(c.resourceDirPath);
     }
 
-    const contextId = makeContextId({
+    clearSyncItemForContext(syncState, {
       target: c.adapterId,
       scope: c.scope,
       projectRoot: c.projectRoot,
+      resource: 'commands',
+      name: c.commandName,
     });
-    const context = syncState.contexts[contextId];
-    if (context?.commands) delete context.commands[c.commandName];
 
     process.stdout.write(`Removed: ${c.commandName} (${c.adapterLabel})\n`);
   }
@@ -346,13 +348,13 @@ async function interactiveRemoveFromTools(
       await removeDir(cmd.resourceDirPath);
     }
 
-    const contextId = makeContextId({
+    clearSyncItemForContext(syncState, {
       target: cmd.adapterId,
       scope: cmd.scope,
       projectRoot: cmd.projectRoot,
+      resource: 'commands',
+      name: cmd.name,
     });
-    const context = syncState.contexts[contextId];
-    if (context?.commands) delete context.commands[cmd.name];
 
     process.stdout.write(`Removed: ${cmd.name} (${cmd.adapterLabel})\n`);
   }
@@ -421,13 +423,13 @@ async function interactiveRemoveFromTarget(flags: ParsedFlags, ctx: CliRunContex
       await removeDir(cmd.resourceDirPath);
     }
 
-    const contextId = makeContextId({
+    clearSyncItemForContext(syncState, {
       target: cmd.adapterId,
       scope: cmd.scope,
       projectRoot: cmd.projectRoot,
+      resource: 'commands',
+      name: cmd.name,
     });
-    const context = syncState.contexts[contextId];
-    if (context?.commands) delete context.commands[cmd.name];
 
     process.stdout.write(`Removed: ${cmd.name} (${cmd.adapterLabel})\n`);
   }
@@ -554,13 +556,6 @@ async function removeFromTargetDirect(
   if (!dryRun) await ensureDir(destCommandsDir);
 
   const syncState = await loadSyncState();
-  const contextId = makeContextId({
-    target: adapter.id,
-    scope,
-    projectRoot: scope === 'local' ? projectRoot : undefined,
-  });
-  const context = syncState.contexts[contextId];
-
   let removed = 0;
   for (const name of commandNames) {
     const mdPath = path.join(destCommandsDir, `${name}.md`);
@@ -579,7 +574,10 @@ async function removeFromTargetDirect(
 
     if (await pathExists(mdPath)) await fs.rm(mdPath, { force: true });
     if (await pathExists(resourceDirPath)) await removeDir(resourceDirPath);
-    if (context?.commands) delete context.commands[name];
+    clearSyncItemForContext(syncState, {
+      target: adapter.id, scope, projectRoot: scope === 'local' ? projectRoot : undefined,
+      resource: 'commands', name,
+    });
     removed++;
     process.stdout.write(`Removed from ${getColoredLabel(adapter)} (${scope}): ${name}\n`);
   }

@@ -15,7 +15,8 @@ export function isProbablyGitUrl(input: string): boolean {
 
 /** 判断输入是否为 GitHub shorthand（owner/repo 格式） */
 export function isGitHubShorthand(input: string): boolean {
-  return /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(input) && !input.includes(':');
+  return /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(input) &&
+    input.split('/').every((part) => part !== '.' && part !== '..');
 }
 
 export function expandGitHubShorthand(input: string): string {

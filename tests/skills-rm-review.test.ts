@@ -96,7 +96,7 @@ describe('skills rm review confirmation', () => {
       throw new Error(`Unexpected prompt: ${message}`);
     };
 
-    const code = await cmdSkillsRemove([], { target: 'cursor', scope: 'local', cwd: tmpProjectRoot }, { cwd: tmpProjectRoot });
+    const code = await cmdSkillsRemove([], { target: 'cursor', scope: 'local', native: true, cwd: tmpProjectRoot }, { cwd: tmpProjectRoot });
 
     expect(code).toBe(0);
     expect(capturedReviewParams?.message).toBe('Remove 1 skill(s) from targets?');

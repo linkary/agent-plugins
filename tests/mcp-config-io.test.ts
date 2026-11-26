@@ -1,7 +1,8 @@
-import { describe, expect, it, beforeEach, afterEach } from 'bun:test';
+import { describe, expect, it, beforeEach, afterEach, spyOn } from 'bun:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { readMcpServers, writeMcpServer, removeMcpServer } from '../src/util/mcp-config-io.js';
 import type { McpConfigSpec, McpServerDef } from '../src/core/mcp-types.js';
 
@@ -53,10 +54,25 @@ describe('mcp-config-io (JSON)', () => {
       expect(result).toEqual({});
     });
 
-    it('无效 JSON 时返回空对象', async () => {
+    it('无效 JSON 时明确失败并保留原配置', async () => {
       await fs.writeFile(jsonSpec().configPath, 'not json!!!', 'utf8');
-      const result = await readMcpServers(jsonSpec());
-      expect(result).toEqual({});
+      await expect(readMcpServers(jsonSpec())).rejects.toThrow('MCP configuration');
+      await expect(writeMcpServer(jsonSpec(), 'tavily', stdioDef)).rejects.toThrow('MCP configuration');
+      await expect(removeMcpServer(jsonSpec(), 'tavily')).rejects.toThrow('MCP configuration');
+      expect(await fs.readFile(jsonSpec().configPath, 'utf8')).toBe('not json!!!');
+    });
+
+    it('拒绝无效根对象和服务器映射', async () => {
+      for (const raw of ['[]', 'null', '{"mcpServers":[]}', '{"mcpServers":{"test":null}}']) {
+        await fs.writeFile(jsonSpec().configPath, raw, 'utf8');
+        await expect(writeMcpServer(jsonSpec(), 'tavily', stdioDef)).rejects.toThrow('MCP configuration');
+        expect(await fs.readFile(jsonSpec().configPath, 'utf8')).toBe(raw);
+      }
+    });
+
+    it('读取目录错误不能当作缺失配置', async () => {
+      await fs.mkdir(jsonSpec().configPath);
+      await expect(readMcpServers(jsonSpec())).rejects.toThrow('MCP configuration');
     });
   });
 
@@ -189,6 +205,44 @@ describe('mcp-config-io (TOML)', () => {
       expect(result.server1.command).toBe('npx');
       expect(result.server2.url).toBe('https://example.com/sse');
     });
+
+    it('updates only the selected Codex server and preserves native fields and other comments', async () => {
+      const spec = { ...tomlSpec(), target: 'codex' as const };
+      const raw = `# Keep user settings\nmodel = "test-model"\n
+[mcp_servers.test]
+command = "old-command"
+cwd = "/tmp/work"
+env_vars = ["TEST_TOKEN"]
+enabled_tools = ["read"]
+
+[mcp_servers.test.oauth]
+client_id = "test-client"
+
+# Keep this other server comment
+[mcp_servers.other]
+command = "other-command"
+
+# Keep project trust comment
+[projects."/tmp/project"]
+trust_level = "trusted"
+`;
+      await fs.writeFile(spec.configPath, raw);
+      await writeMcpServer(spec, 'test', { url: 'https://example.com/mcp', http_headers: { A: '1' } });
+      const updated = await fs.readFile(spec.configPath, 'utf8');
+      expect(updated).toContain('# Keep user settings');
+      expect(updated).toContain('# Keep this other server comment');
+      expect(updated).toContain('# Keep project trust comment');
+      const servers = await readMcpServers(spec);
+      expect(servers.test).toEqual({ url: 'https://example.com/mcp', http_headers: { A: '1' }, cwd: '/tmp/work', env_vars: ['TEST_TOKEN'], enabled_tools: ['read'], oauth: { client_id: 'test-client' } });
+      expect(servers.other.command).toBe('other-command');
+    });
+
+    it('rejects malformed TOML without changing the file', async () => {
+      const raw = '[mcp_servers.test\ncommand = "broken"';
+      await fs.writeFile(tomlSpec().configPath, raw);
+      await expect(writeMcpServer(tomlSpec(), 'test', stdioDef)).rejects.toThrow('MCP configuration');
+      expect(await fs.readFile(tomlSpec().configPath, 'utf8')).toBe(raw);
+    });
   });
 
   describe('removeMcpServer', () => {
@@ -224,4 +278,144 @@ describe('mcp-config-io (cross-format consistency)', () => {
     expect(jsonResult.test.command).toBe(tomlResult.test.command);
     expect(jsonResult.test.args).toEqual(tomlResult.test.args);
   });
+});
+
+describe('mcp-config-io (native JSONC)', () => {
+  it('retains an existing file mode and symlink target', async () => {
+    const actual = path.join(tmpDir, 'actual.json');
+    const configPath = path.join(tmpDir, 'linked.json');
+    await fs.writeFile(actual, '{}', { mode: 0o600 });
+    await fs.symlink(actual, configPath);
+    await writeMcpServer({ configPath, format: 'json', serversKey: 'mcpServers' }, 'demo', stdioDef);
+    expect((await fs.lstat(configPath)).isSymbolicLink()).toBe(true);
+    expect((await fs.stat(actual)).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(await fs.readFile(actual, 'utf8')).mcpServers.demo).toEqual(stdioDef);
+  });
+  it('updates managed fields while preserving comments and native settings', async () => {
+    const spec: McpConfigSpec = {
+      configPath: path.join(tmpDir, 'opencode.jsonc'), format: 'jsonc', serversKey: 'mcp', target: 'opencode',
+    };
+    const raw = `{
+      // Keep this model choice
+      "model": "test-model",
+      "mcp": {
+        "test": {
+          "type": "remote",
+          "url": "https://old.example/mcp",
+          // Keep manual OAuth setup
+          "oauth": { "clientId": "test-client" },
+          "timeout": 5000,
+        },
+        // Another server must not change
+        "other": { "type": "local", "command": ["test-command"] },
+      },
+    }`;
+    await fs.writeFile(spec.configPath, raw);
+    await writeMcpServer(spec, 'test', { type: 'local', command: ['new-command'], environment: { A: '1' } });
+    const updated = await fs.readFile(spec.configPath, 'utf8');
+    expect(updated).toContain('// Keep this model choice');
+    expect(updated).toContain('// Keep manual OAuth setup');
+    expect(updated).toContain('// Another server must not change');
+    const servers = await readMcpServers(spec);
+    expect(servers.test).toEqual({ type: 'local', command: ['new-command'], environment: { A: '1' }, oauth: { clientId: 'test-client' } });
+    expect(servers.other).toEqual({ type: 'local', command: ['test-command'] });
+    await removeMcpServer(spec, 'test');
+    expect((await readMcpServers(spec)).other).toBeDefined();
+    expect(await fs.readFile(spec.configPath, 'utf8')).toContain('// Keep this model choice');
+  });
+
+  it('does not rewrite invalid JSONC', async () => {
+    const spec: McpConfigSpec = { configPath: path.join(tmpDir, 'bad.jsonc'), format: 'jsonc', serversKey: 'mcp' };
+    const raw = '{ // valid comment\n "mcp": { broken } }';
+    await fs.writeFile(spec.configPath, raw);
+    await expect(writeMcpServer(spec, 'test', stdioDef)).rejects.toThrow('MCP configuration');
+    expect(await fs.readFile(spec.configPath, 'utf8')).toBe(raw);
+  });
+});
+
+describe('mcp-config-io concurrent writes', () => {
+  it('identifies a retained lock without changing the configuration or deleting the lock', async () => {
+    const configPath = path.join(await fs.realpath(tmpDir), 'retained-lock.json');
+    const spec: McpConfigSpec = { configPath, format: 'json', serversKey: 'mcpServers' };
+    const raw = '{"mcpServers":{"original":{"command":"keep"}}}';
+    const lockPath = configPath + '.ap-mcp.lock';
+    await fs.writeFile(configPath, raw);
+    await fs.writeFile(lockPath, 'previous-owner\n');
+    await expect(writeMcpServer(spec, 'alpha', { command: 'alpha' })).rejects.toThrow('Lock file: ' + lockPath);
+    await expect(removeMcpServer(spec, 'original')).rejects.toThrow('confirm no AP operation is running');
+    expect(await fs.readFile(configPath, 'utf8')).toBe(raw);
+    expect(await fs.readFile(lockPath, 'utf8')).toBe('previous-owner\n');
+  });
+
+  for (const existing of [false, true]) {
+    it(`${existing ? 'existing' : 'new'} configurations never lose a successful concurrent write`, async () => {
+      const spec: McpConfigSpec = { configPath: path.join(tmpDir, 'concurrent.json'), format: 'json', serversKey: 'mcpServers' };
+      if (existing) await fs.writeFile(spec.configPath, '{"clientSetting":true,"mcpServers":{"original":{"command":"keep"}}}');
+      const names = ['alpha', 'beta'];
+      const results = await Promise.allSettled(names.map((name) => writeMcpServer(spec, name, { command: name })));
+      const servers = await readMcpServers(spec);
+      expect(results.some((result) => result.status === 'fulfilled')).toBe(true);
+      for (let i = 0; i < results.length; i++) {
+        if (results[i]!.status === 'fulfilled') expect(servers[names[i]!]!.command).toBe(names[i]);
+        else expect((results[i] as PromiseRejectedResult).reason.message).toMatch(/being updated|changed while updating/);
+      }
+      if (existing) expect(servers.original).toEqual({ command: 'keep' });
+    });
+  }
+
+  it('does not overwrite a client-created configuration during first creation', async () => {
+    const spec: McpConfigSpec = { configPath: path.join(tmpDir, 'client-race.json'), format: 'json', serversKey: 'mcpServers' };
+    const originalWrite = fs.writeFile.bind(fs);
+    const clientConfig = '{"clientSetting":true,"mcpServers":{"client":{"command":"keep"}}}';
+    const mock = spyOn(fs, 'writeFile').mockImplementation(async (...args) => {
+      await originalWrite(...args);
+      if (String(args[0]).startsWith(spec.configPath + '.tmp-')) await originalWrite(spec.configPath, clientConfig);
+    });
+    try {
+      await expect(writeMcpServer(spec, 'alpha', { command: 'alpha' })).rejects.toThrow('changed while updating');
+      expect(await fs.readFile(spec.configPath, 'utf8')).toBe(clientConfig);
+    } finally { mock.mockRestore(); }
+  });
+
+  it('rechecks an existing configuration after writing the temporary file', async () => {
+    const configPath = await fs.realpath(tmpDir) + '/existing-client-race.json';
+    const spec: McpConfigSpec = { configPath, format: 'json', serversKey: 'mcpServers' };
+    await fs.writeFile(configPath, '{"mcpServers":{}}');
+    const originalWrite = fs.writeFile.bind(fs);
+    const clientConfig = '{"clientSetting":true,"mcpServers":{"client":{"command":"keep"}}}';
+    const mock = spyOn(fs, 'writeFile').mockImplementation(async (...args) => {
+      await originalWrite(...args);
+      if (String(args[0]).startsWith(configPath + '.tmp-')) await originalWrite(configPath, clientConfig);
+    });
+    try {
+      await expect(writeMcpServer(spec, 'alpha', { command: 'alpha' })).rejects.toThrow('changed while updating');
+      expect(await fs.readFile(configPath, 'utf8')).toBe(clientConfig);
+      expect(await fs.exists(configPath + '.ap-mcp.lock')).toBe(false);
+    } finally { mock.mockRestore(); }
+  });
+
+  for (const existing of [false, true]) {
+    it(`protects ${existing ? 'existing' : 'new'} configurations across separate AP processes`, async () => {
+      const spec: McpConfigSpec = { configPath: path.join(tmpDir, 'process-race.json'), format: 'json', serversKey: 'mcpServers' };
+      if (existing) await fs.writeFile(spec.configPath, '{"mcpServers":{"original":{"command":"keep"}}}');
+      const modulePath = fileURLToPath(new URL('../src/util/mcp-config-io.ts', import.meta.url));
+      const names = ['alpha', 'beta', 'gamma', 'delta'];
+      const results = await Promise.all(names.map(async (name) => {
+        const code = `import { writeMcpServer } from ${JSON.stringify(modulePath)}; await writeMcpServer(JSON.parse(process.env.TEST_MCP_SPEC), process.env.TEST_MCP_NAME, {command:process.env.TEST_MCP_NAME});`;
+        const child = Bun.spawn([process.execPath, '-e', code], {
+          env: { ...process.env, TEST_MCP_SPEC: JSON.stringify(spec), TEST_MCP_NAME: name }, stdout: 'pipe', stderr: 'pipe',
+        });
+        const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+        return { name, status, stderr };
+      }));
+      const servers = await readMcpServers(spec);
+      expect(results.some((result) => result.status === 0)).toBe(true);
+      for (const result of results) {
+        if (result.status === 0) expect(servers[result.name]?.command).toBe(result.name);
+        else expect(result.stderr).toContain('being updated');
+      }
+      if (existing) expect(servers.original).toEqual({ command: 'keep' });
+      expect(await fs.exists(spec.configPath + '.ap-mcp.lock')).toBe(false);
+    });
+  }
 });

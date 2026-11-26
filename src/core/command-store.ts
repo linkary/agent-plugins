@@ -7,6 +7,7 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { getCentralCommandsDir } from '../util/apg-paths.js';
+import { assertArtifactName } from '../util/artifact-name.js';
 import { ensureDir, pathExists } from '../util/fs-utils.js';
 
 export type CommandForm = 'directory' | 'file';
@@ -28,11 +29,13 @@ export async function ensureCentralCommandStore(): Promise<void> {
 
 /** 获取 directory-form 命令的目录路径 */
 export function getCentralCommandDir(name: string): string {
+  assertArtifactName(name, 'command');
   return path.join(getCentralCommandsDir(), name);
 }
 
 /** 获取 file-form 命令的 .md 文件路径 */
 export function getCentralCommandFile(name: string): string {
+  assertArtifactName(name, 'command');
   return path.join(getCentralCommandsDir(), `${name}.md`);
 }
 

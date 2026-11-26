@@ -5,6 +5,9 @@ import { ensureCentralStore, getCentralSkillPath } from '../../core/skill-store.
 import { loadRegistry, saveRegistry, type RegistryFileV1, type SkillSource } from '../../core/registry.js';
 import { listDirNames, pathExists, removeDir } from '../../util/fs-utils.js';
 import { copyDir } from '../../util/copy-dir.js';
+import { getCentralSkillsDir } from '../../util/apg-paths.js';
+import { assertArtifactName } from '../../util/artifact-name.js';
+import { assertSafeSkillReplacement } from '../../util/skill-transfer.js';
 import { promptChoice, promptMultiSelect } from '../../util/prompt.js';
 import { detectSkillStatus, type SkillStatus } from '../../util/skill-compare.js';
 import {
@@ -152,9 +155,15 @@ async function copySkillCandidates(
   const now = new Date().toISOString();
   const addedSkillNames: string[] = [];
 
+  // Validate the complete selection before replacing any package.
+  for (const { name, srcDir } of candidates) {
+    await assertSafeSkillReplacement(srcDir, getCentralSkillPath(name), [getCentralSkillsDir()]);
+  }
+
   for (const { name, srcDir } of candidates) {
     let targetName = name;
     let dest = getCentralSkillPath(targetName);
+
     const existingRecord = registry.skills[targetName];
     const contentStatus = (await detectSkillStatus(srcDir, dest)).status;
     const conflictStatus = classifySourceConflict({
@@ -198,6 +207,8 @@ async function copySkillCandidates(
       continue;
     }
 
+    await assertSafeSkillReplacement(srcDir, dest, [getCentralSkillsDir()]);
+
     if (dryRun) {
       process.stdout.write(`[dry-run] add ${targetName} -> ${dest}\n`);
       continue;
@@ -226,7 +237,7 @@ async function copySkillCandidates(
   return addedSkillNames;
 }
 
-export async function cmdSkillsAdd(positionals: string[], flags: ParsedFlags, _ctx: CliRunContext) {
+export async function cmdSkillsAdd(positionals: string[], flags: ParsedFlags, ctx: CliRunContext) {
   let source = positionals[0];
   if (!source) {
     process.stderr.write(
@@ -235,9 +246,9 @@ export async function cmdSkillsAdd(positionals: string[], flags: ParsedFlags, _c
     return 1;
   }
 
-  await ensureCentralStore();
-
   const nameFlag = typeof flags.name === 'string' ? flags.name : undefined;
+  if (nameFlag !== undefined) assertArtifactName(nameFlag, 'skill');
+  await ensureCentralStore();
   const refFlag = typeof flags.ref === 'string' ? flags.ref : undefined;
   const dryRun = flags['dry-run'] === true;
   const force = flags.force === true || flags.overwrite === true;
@@ -339,7 +350,7 @@ export async function cmdSkillsAdd(positionals: string[], flags: ParsedFlags, _c
   }
 
   // Local directory
-  const srcPath = path.resolve(source);
+  const srcPath = path.resolve(ctx.cwd, source);
   if (!(await pathExists(srcPath))) {
     process.stderr.write(`Source path not found: ${srcPath}\n`);
     return 1;
@@ -352,7 +363,7 @@ export async function cmdSkillsAdd(positionals: string[], flags: ParsedFlags, _c
 
   const candidates = await resolveSkillSources(srcPath, {
     nameFlag,
-    fallbackName: path.basename(source),
+    fallbackName: path.basename(srcPath),
     interactive,
     force,
   });

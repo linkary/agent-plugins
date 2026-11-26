@@ -11,11 +11,12 @@ import {
   getCentralMcpPath,
 } from '../../core/mcp-store.js';
 import { loadConfig } from '../../core/config.js';
-import { loadSyncState, makeContextId, saveSyncState } from '../../core/sync-state.js';
+import { loadSyncState, makeBoundContextId, saveSyncState } from '../../core/sync-state.js';
 import { getAdapters, getColoredLabel, type Scope, type TargetAdapter } from '../../targets/adapters.js';
 import { selectTargetAdapters } from '../../targets/select-targets.js';
 import { resolveTargetContext } from '../../util/scope.js';
 import { readMcpServers, writeMcpServer } from '../../util/mcp-config-io.js';
+import { resolvePathIdentity } from '../../util/path-identity.js';
 import { promptMultiSelect } from '../../util/prompt.js';
 import { createConflictResolver } from '../../util/sync-conflict.js';
 import { classifySyncStatus, isGatedStatus, type SyncStatus } from '../../util/sync-status.js';
@@ -115,6 +116,7 @@ export async function cmdMcpSync(positionals: string[], flags: ParsedFlags, ctx:
 
   // Phase 1: 构建所有同步条目
   const allEntries: SyncEntry[] = [];
+  const physicalEntries = new Map<string, string>();
   for (const adapter of selectedAdapters) {
     if (!adapter.resolveMcpConfig) continue;
     const targetConfig = config.targets[adapter.id];
@@ -157,10 +159,22 @@ export async function cmdMcpSync(positionals: string[], flags: ParsedFlags, ctx:
       }
       if (transformed.lossy) lossyCount++;
 
+      const physicalKey = `${await resolvePathIdentity(mcpSpec.configPath)}:${name}`;
+      const targetHash = computeMcpHash(transformed.def);
+      const previousHash = physicalEntries.get(physicalKey);
+      if (previousHash) {
+        if (previousHash !== targetHash) {
+          incompatibleCount++;
+          throw new Error(`Conflicting MCP schemas for ${name} at ${mcpSpec.configPath}; select one target`);
+        }
+        continue;
+      }
+      physicalEntries.set(physicalKey, targetHash);
+
       allEntries.push({
         name,
         targetDef: transformed.def,
-        targetHash: computeMcpHash(transformed.def),
+        targetHash,
         canonicalHash: computeCanonicalMcpHash(parsed.canonical),
         lossy: transformed.lossy,
         lossyReasons: transformed.lossyReasons,
@@ -174,7 +188,7 @@ export async function cmdMcpSync(positionals: string[], flags: ParsedFlags, ctx:
 
   if (allEntries.length === 0) {
     process.stdout.write('No MCP servers available to sync.\n');
-    return 0;
+    return incompatibleCount > 0 ? 1 : 0;
   }
   const srcBaseDir = getCentralMcpDir();
   const scopeTitle = formatScopeTitle(allEntries.map((entry) => entry.scope));
@@ -223,13 +237,15 @@ export async function cmdMcpSync(positionals: string[], flags: ParsedFlags, ctx:
         return { ...entry, existingDef, status: 'same' as const };
       }
 
-      const contextId = makeContextId({
+      const contextId = await makeBoundContextId({
         target: entry.adapter.id,
         scope: entry.scope,
         projectRoot: entry.scope === 'local' ? entry.projectRoot : undefined,
+        destination: entry.mcpSpec.configPath,
+        bindingVersion: 2,
       });
       const lastSync = syncState.contexts[contextId]?.mcp?.[entry.name];
-      const parsedExisting = parseMcpToCanonical(existingDef);
+      const parsedExisting = parseMcpToCanonical(existingDef, entry.adapter.id);
       const canonicalExistingHash = parsedExisting.canonical
         ? computeCanonicalMcpHash(parsedExisting.canonical)
         : undefined;
@@ -333,10 +349,12 @@ export async function cmdMcpSync(positionals: string[], flags: ParsedFlags, ctx:
       existingDef,
     } = entry;
 
-    const contextId = makeContextId({
+    const contextId = await makeBoundContextId({
       target: adapter.id,
       scope,
       projectRoot: scope === 'local' ? projectRoot : undefined,
+      destination: mcpSpec.configPath,
+      bindingVersion: 2,
     });
     const context = syncState.contexts[contextId] ?? { skills: {} };
     if (!context.mcp) context.mcp = {};
@@ -364,7 +382,7 @@ export async function cmdMcpSync(positionals: string[], flags: ParsedFlags, ctx:
 
     // 对比 hash（format 空间用于 same 短路；canonical 空间用于 baseline / 冲突判定）
     const existingHash = computeMcpHash(existingDef);
-    if (existingHash === targetHash) {
+    if (entry.status === 'same' || existingHash === targetHash) {
       context.mcp[name] = { hash: canonicalHash, syncedAt: context.mcp[name]?.syncedAt ?? new Date().toISOString() };
       process.stdout.write(`Up-to-date: ${name} (${getColoredLabel(adapter)})\n`);
       continue;
@@ -372,7 +390,7 @@ export async function cmdMcpSync(positionals: string[], flags: ParsedFlags, ctx:
 
     // 冲突处理（在 canonical 空间比较 baseline，与 collect 保持一致）
     const lastSync = context.mcp[name];
-    const parsedExisting = parseMcpToCanonical(existingDef);
+    const parsedExisting = parseMcpToCanonical(existingDef, adapter.id);
     const canonicalExistingHash = parsedExisting.canonical
       ? computeCanonicalMcpHash(parsedExisting.canonical)
       : existingHash;
@@ -402,5 +420,5 @@ export async function cmdMcpSync(positionals: string[], flags: ParsedFlags, ctx:
   if (summaryParts.length > 0)
     process.stdout.write(`\n${ANSI.dim}MCP transform:${ANSI.reset} ${summaryParts.join(', ')}\n`);
 
-  return 0;
+  return incompatibleCount > 0 || skippedCount > 0 ? 1 : 0;
 }

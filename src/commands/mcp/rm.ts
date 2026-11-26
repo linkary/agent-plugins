@@ -5,7 +5,7 @@
 import { listCentralMcpServers, removeCentralMcpServer } from '../../core/mcp-store.js';
 import { loadConfig } from '../../core/config.js';
 import { loadRegistry, saveRegistry } from '../../core/registry.js';
-import { loadSyncState, makeContextId, saveSyncState } from '../../core/sync-state.js';
+import { loadSyncState, clearSyncItemForContext, saveSyncState } from '../../core/sync-state.js';
 import { removeMcpServer } from '../../util/mcp-config-io.js';
 import { getAdapters, getColoredLabel, resolveAdapter } from '../../targets/adapters.js';
 import { resolveTargetContext } from '../../util/scope.js';
@@ -219,13 +219,13 @@ async function promptCascadeDelete(
     const removed = await removeMcpServer(mcpSpec, copy.serverName);
     if (!removed) continue;
 
-    const contextId = makeContextId({
+    clearSyncItemForContext(syncState, {
       target: copy.adapterId,
       scope: copy.scope,
       projectRoot: copy.projectRoot,
+      resource: 'mcp',
+      name: copy.serverName,
     });
-    const context = syncState.contexts[contextId];
-    if (context?.mcp) delete context.mcp[copy.serverName];
 
     process.stdout.write(`Removed: ${copy.serverName} (${copy.adapterLabel})\n`);
   }
@@ -447,12 +447,6 @@ async function removeFromTargetDirect(
   }
 
   const syncState = await loadSyncState();
-  const contextId = makeContextId({
-    target: adapter.id,
-    scope,
-    projectRoot: scope === 'local' ? projectRoot : undefined,
-  });
-  const context = syncState.contexts[contextId];
 
   let removed = 0;
   for (const name of servers) {
@@ -466,7 +460,7 @@ async function removeFromTargetDirect(
       process.stderr.write(`Not found in target: ${name}\n`);
       continue;
     }
-    if (context?.mcp) delete context.mcp[name];
+    clearSyncItemForContext(syncState, { target: adapter.id, scope, projectRoot: scope === 'local' ? projectRoot : undefined, resource: 'mcp', name });
     removed++;
     process.stdout.write(`Removed from ${getColoredLabel(adapter)} (${scope}): ${name}\n`);
   }
@@ -511,13 +505,13 @@ async function removeTargetServers(
     const removed = await removeMcpServer(mcpSpec, server.name);
     if (!removed) continue;
 
-    const contextId = makeContextId({
+    clearSyncItemForContext(syncState, {
       target: server.adapterId,
       scope: server.scope,
       projectRoot: server.projectRoot,
+      resource: 'mcp',
+      name: server.name,
     });
-    const context = syncState.contexts[contextId];
-    if (context?.mcp) delete context.mcp[server.name];
 
     process.stdout.write(`Removed: ${server.name} (${server.adapterLabel})\n`);
   }

@@ -11,8 +11,10 @@ import { classifySyncStatus, isGatedStatus, type SyncStatus } from '../../util/s
 import { getAdapters, getColoredLabel, type Scope, type TargetAdapter } from '../../targets/adapters.js';
 import { selectTargetAdapters } from '../../targets/select-targets.js';
 import { getCentralSkillsDir } from '../../util/apg-paths.js';
-import { resolveTargetContext } from '../../util/scope.js';
-import { loadSyncState, makeContextId, saveSyncState } from '../../core/sync-state.js';
+import { loadSyncState, makeBoundContextId, saveSyncState } from '../../core/sync-state.js';
+import { resolvePathIdentity } from '../../util/path-identity.js';
+import { assertSafeSkillDestination, assertSafeSkillReplacement, assertSafeSkillReplacementBatch } from '../../util/skill-transfer.js';
+import { resolveSkillLocationSelection, resolveSkillSurface, resolveSkillTargetLocations } from './path-utils.js';
 import { loadConfig } from '../../core/config.js';
 import { copyDir } from '../../util/copy-dir.js';
 import { computeItemStats } from '../../util/item-utils.js';
@@ -35,6 +37,7 @@ type SyncEntry = {
   adapter: TargetAdapter;
   scope: Scope;
   projectRoot: string;
+  bindingIds: string[];
 };
 
 type EntryStatus = SyncStatus;
@@ -58,6 +61,15 @@ export async function cmdSkillsSync(_positionals: string[], _flags: ParsedFlags,
   const scopeFlag = typeof flags.scope === 'string' ? flags.scope : undefined;
 
   const cwdFlag = typeof flags.cwd === 'string' ? flags.cwd : undefined;
+  let surface: ReturnType<typeof resolveSkillSurface>;
+  let selection: ReturnType<typeof resolveSkillLocationSelection>;
+  try {
+    surface = resolveSkillSurface(flags);
+    selection = resolveSkillLocationSelection(flags);
+  } catch (error) {
+    process.stderr.write((error as Error).message + '\n');
+    return 1;
+  }
 
   const adapters = getAdapters();
   const selectedAdapters = await selectTargetAdapters({
@@ -70,7 +82,18 @@ export async function cmdSkillsSync(_positionals: string[], _flags: ParsedFlags,
   if (selectedAdapters.length === 0) return 1;
 
   const config = await loadConfig();
+  let targetLocations: Awaited<ReturnType<typeof resolveSkillTargetLocations>>;
+  try {
+    targetLocations = await resolveSkillTargetLocations({
+      adapters: selectedAdapters, config, scopeFlag, cwdFlag, currentCwd: ctx.cwd,
+      surface, selection, operation: 'sync',
+    });
+  } catch (error) {
+    process.stderr.write((error as Error).message + '\n');
+    return 1;
+  }
   const syncState = await loadSyncState();
+  const protectedSkillsRoots = [getCentralSkillsDir(), ...targetLocations.flatMap((location) => location.roots)];
 
   const availableSkills = await listCentralSkills();
   if (availableSkills.length === 0) {
@@ -80,15 +103,10 @@ export async function cmdSkillsSync(_positionals: string[], _flags: ParsedFlags,
 
   // Phase 1: Gather all sync entries (skill + target combinations)
   const allEntries: SyncEntry[] = [];
-  for (const adapter of selectedAdapters) {
+  const destinations = new Map<string, SyncEntry>();
+  for (const { adapter, scope, projectRoot, roots } of targetLocations) {
     const targetConfig = config.targets[adapter.id];
-    const { scope, projectRoot, homeDir } = await resolveTargetContext({
-      scopeFlag,
-      cwdFlag,
-      defaultScope: targetConfig?.defaultScope,
-      currentCwd: ctx.cwd,
-    });
-    const destSkillsDir = adapter.resolveSkillsDir({ scope, projectRoot, homeDir });
+    const destSkillsDir = roots[0]!;
 
     // Determine which skills to sync for this target
     const defaultSkills =
@@ -102,14 +120,37 @@ export async function cmdSkillsSync(_positionals: string[], _flags: ParsedFlags,
       // Filter by positionals if provided
       if (positionals.length > 0 && !positionals.includes(name)) continue;
 
-      allEntries.push({
+      const destDir = path.join(destSkillsDir, name);
+      const srcDir = getCentralSkillPath(name);
+      try {
+        await assertSafeSkillDestination(destDir, protectedSkillsRoots);
+      } catch (error) {
+        process.stderr.write((error as Error).message + '\n');
+        return 1;
+      }
+      const identity = await resolvePathIdentity(destDir);
+      const contextId = await makeBoundContextId({ target: adapter.id, scope, projectRoot: scope === 'local' ? projectRoot : undefined, destination: identity });
+      const existing = destinations.get(identity);
+      if (existing) {
+        if (existing.name !== name || existing.srcDir !== srcDir) {
+          process.stderr.write(`Cannot sync different skills "${existing.name}" and "${name}" to the same physical destination: ${identity}. Use separate package destinations; --force cannot resolve this collision.\n`);
+          return 1;
+        }
+        if (!existing.bindingIds.includes(contextId)) existing.bindingIds.push(contextId);
+        continue;
+      }
+      const entry: SyncEntry = {
         name,
-        srcDir: getCentralSkillPath(name),
-        destDir: path.join(destSkillsDir, name),
+        srcDir,
+        // Update the shared package itself rather than replacing just one link.
+        destDir: identity,
         adapter: adapter,
         scope,
         projectRoot,
-      });
+        bindingIds: [contextId],
+      };
+      destinations.set(identity, entry);
+      allEntries.push(entry);
     }
   }
 
@@ -150,12 +191,7 @@ export async function cmdSkillsSync(_positionals: string[], _flags: ParsedFlags,
       ]);
       if (destHash === srcHash) return { ...s, status: 'same' as const };
 
-      const contextId = makeContextId({
-        target: s.adapter.id,
-        scope: s.scope,
-        projectRoot: s.scope === 'local' ? s.projectRoot : undefined,
-      });
-      const lastSync = syncState.contexts[contextId]?.skills?.[s.name];
+      const lastSync = s.bindingIds.map((id) => syncState.contexts[id]?.skills?.[s.name]).find(Boolean);
       const status = classifySyncStatus({ destExists: true, srcHash, destHash, baselineHash: lastSync?.hash });
 
       const [sourceMeta, targetMeta] = await Promise.all([
@@ -227,6 +263,16 @@ export async function cmdSkillsSync(_positionals: string[], _flags: ParsedFlags,
   }
 
   const entriesToExecute = finalEntries;
+  try {
+    await assertSafeSkillReplacementBatch(
+      entriesToExecute.filter((entry) => entry.status !== 'same').map((entry) => ({ sourcePath: entry.srcDir, destinationPath: entry.destDir })),
+      protectedSkillsRoots,
+      availableSkills.map(getCentralSkillPath),
+    );
+  } catch (error) {
+    process.stderr.write((error as Error).message + '\n');
+    return 1;
+  }
 
   // Phase 4: Execute sync
   const conflictResolver = createConflictResolver({
@@ -251,16 +297,19 @@ export async function cmdSkillsSync(_positionals: string[], _flags: ParsedFlags,
       continue;
     }
 
-    const contextId = makeContextId({
-      target: adapter.id,
-      scope,
-      projectRoot: scope === 'local' ? projectRoot : undefined,
+    const contexts = entry.bindingIds.map((id) => {
+      const context = syncState.contexts[id] ?? { skills: {} };
+      context.skills ??= {};
+      syncState.contexts[id] = context;
+      return context;
     });
-    const context = syncState.contexts[contextId] ?? {
-      skills: {} as Record<string, { hash: string; syncedAt: string }>,
+    const recordSync = (hash: string, unchanged = false) => {
+      const now = new Date().toISOString();
+      for (const boundContext of contexts) boundContext.skills[name] = {
+        hash,
+        syncedAt: unchanged ? boundContext.skills[name]?.syncedAt ?? now : now,
+      };
     };
-    if (!context.skills) context.skills = {};
-    syncState.contexts[contextId] = context;
 
     const srcHash = await computeDirHash(srcDir, { ignoreNames: ['.git'] });
     const destExists = await pathExists(destDir);
@@ -270,20 +319,21 @@ export async function cmdSkillsSync(_positionals: string[], _flags: ParsedFlags,
         process.stdout.write(`[dry-run] copy ${name} -> ${destDir}\n`);
         continue;
       }
+      await assertSafeSkillReplacement(srcDir, destDir, protectedSkillsRoots);
       await copyDir(srcDir, destDir, { ignoreNames: ['.git'] });
-      context.skills[name] = { hash: srcHash, syncedAt: new Date().toISOString() };
+      recordSync(srcHash);
       process.stdout.write(`Synced: ${name} -> ${getColoredLabel(adapter)}\n`);
       continue;
     }
 
     const destHash = await computeDirHash(destDir, { ignoreNames: ['.git'] });
     if (destHash === srcHash) {
-      context.skills[name] = { hash: srcHash, syncedAt: context.skills[name]?.syncedAt ?? new Date().toISOString() };
+      recordSync(srcHash, true);
       process.stdout.write(`Up-to-date: ${name} (${getColoredLabel(adapter)})\n`);
       continue;
     }
 
-    const last = context.skills[name];
+    const last = contexts.map((item) => item.skills[name]).find(Boolean);
     const action = await conflictResolver.resolve(name, adapter, last?.hash, destHash);
     if (action === 'quit') return 1;
 
@@ -297,6 +347,7 @@ export async function cmdSkillsSync(_positionals: string[], _flags: ParsedFlags,
       continue;
     }
 
+    await assertSafeSkillReplacement(srcDir, destDir, protectedSkillsRoots);
     if (action === 'backup') {
       const backupDir = path.join(path.dirname(destDir), `${name}.bak-${timestampId()}`);
       await fsRenameOrCopy(destDir, backupDir);
@@ -305,7 +356,7 @@ export async function cmdSkillsSync(_positionals: string[], _flags: ParsedFlags,
     }
 
     await copyDir(srcDir, destDir, { ignoreNames: ['.git'] });
-    context.skills[name] = { hash: srcHash, syncedAt: new Date().toISOString() };
+    recordSync(srcHash);
     process.stdout.write(`Synced: ${name} -> ${getColoredLabel(adapter)}\n`);
   }
 

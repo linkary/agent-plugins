@@ -8,6 +8,7 @@ import { resolveTargetContext } from '../../util/scope.js';
 import { scanRuleFileEntries } from '../../util/rule-utils.js';
 import { computeCanonicalRuleHash, getRuleCapability, parseRuleToCanonical } from '../../util/rule-transform.js';
 import { runOrganizePlan, type OrganizePlanEntry } from '../../util/organize.js';
+import { promptRuleAlternative } from './file-operations.js';
 
 type RuleScanItem = {
   name: string;
@@ -17,6 +18,10 @@ type RuleScanItem = {
 };
 
 export async function cmdRulesOrganize(positionals: string[], flags: ParsedFlags, ctx: CliRunContext) {
+  if (flags.scope !== undefined && flags.scope !== 'local' && flags.scope !== 'global') {
+    process.stderr.write('Invalid rules scope. Use --scope local or --scope global.\n');
+    return 1;
+  }
   const dryRun = flags['dry-run'] === true;
   const force = flags.force === true || flags.overwrite === true;
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
@@ -55,11 +60,16 @@ export async function cmdRulesOrganize(positionals: string[], flags: ParsedFlags
     }
 
     const rulesDir = adapter.resolveRulesDir({ scope, projectRoot, homeDir });
-    if (!rulesDir) continue;
+    if (!rulesDir) {
+      skipNotes.push(`${getColoredLabel(adapter)}: no modular rules directory for ${scope}. ${promptRuleAlternative(adapter.id)}`);
+      continue;
+    }
     const ruleFiles = await scanRuleFileEntries(rulesDir);
     for (const ruleFile of ruleFiles) {
+      if (!ruleFile.relativePath.endsWith(capability.extension)) continue;
       const content = await fs.readFile(ruleFile.absolutePath, 'utf-8');
-      const canonical = parseRuleToCanonical(ruleFile.relativePath, content);
+      if (adapter.id === 'antigravity' && (ruleFile.relativePath.includes('/') || !ruleFile.relativePath.endsWith('.md'))) continue;
+      const canonical = parseRuleToCanonical(ruleFile.relativePath, content, adapter.id);
       if (positionals.length > 0 && !positionals.includes(canonical.id) && !positionals.includes(ruleFile.relativePath)) continue;
       scanned.push({
         name: canonical.id,
@@ -72,6 +82,7 @@ export async function cmdRulesOrganize(positionals: string[], flags: ParsedFlags
 
   if (skipNotes.length > 0) {
     process.stdout.write(`${skipNotes.join('\n')}\n`);
+    if (selectedAdapters.length === skipNotes.length) return 1;
   }
 
   const byName = new Map<string, RuleScanItem[]>();

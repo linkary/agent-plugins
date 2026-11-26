@@ -6,8 +6,6 @@
  *
  * sync 只增不减 — 目标中已有但中心没有的 items 会保留.
  */
-import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { filterRuleAdapters, getAdapters, getColoredLabel, isQoderFamily } from '../../targets/adapters.js';
 import { selectTargetAdapters } from '../../targets/select-targets.js';
@@ -18,103 +16,17 @@ import {
   mergeItems,
   shortHash,
   displayItem,
-  dedupeAndSortItems,
-  toRuleItem,
   type RuleItem,
 } from '../../util/global-rules-store.js';
 import { readCentralGlobalRuleItems } from '../../core/rule-store.js';
 import { loadConfig } from '../../core/config.js';
 import { resolveTargetContext } from '../../util/scope.js';
-import { ensureDir, pathExists } from '../../util/fs-utils.js';
+import { getRuleCapability } from '../../util/rule-transform.js';
+import { centralRuleFiles, promptRuleAlternative, syncRuleFiles } from './file-operations.js';
+import { managedRuleFile, readManagedRuleItems, writeManagedRuleItems } from './local-store.js';
 import { promptMultiSelect } from '../../util/prompt.js';
 import type { ParsedFlags } from '../../util/options.js';
 import type { CliRunContext } from '../../runner/cli.js';
-
-const QODER_MANAGED_RULE_FILE = 'agent-plugins-global.md';
-const QODER_MANAGED_RULE_STATE_FILE = '.agent-plugins-global.json';
-
-function renderQoderManagedRule(items: RuleItem[]): string {
-  const lines = [
-    '---',
-    'description: Synced from agent-plugins central global rules',
-    'alwaysApply: true',
-    '---',
-    '',
-    '# Project Rules',
-    '',
-  ];
-
-  for (const [index, item] of items.entries()) {
-    lines.push(`## Rule ${index + 1}`);
-    lines.push('');
-    lines.push(item.content.trim());
-    lines.push('');
-  }
-
-  return `${lines.join('\n').replace(/\n+$/, '\n')}\n`;
-}
-
-function parseLegacyQoderManagedRule(content: string): RuleItem[] {
-  const withoutFrontmatter = content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/u, '').trim();
-  if (!withoutFrontmatter) return [];
-
-  const withoutTitle = withoutFrontmatter.replace(/^# Project Rules\r?\n?/u, '').trim();
-  if (!withoutTitle) return [];
-
-  const matches = [...withoutTitle.matchAll(/^## Rule \d+\s*$/gmu)];
-  if (matches.length === 0) return [toRuleItem(withoutTitle)];
-
-  const items: RuleItem[] = [];
-  for (let i = 0; i < matches.length; i++) {
-    const current = matches[i]!;
-    const start = (current.index ?? 0) + current[0].length;
-    const end = matches[i + 1]?.index ?? withoutTitle.length;
-    const block = withoutTitle.slice(start, end).trim();
-    if (block) items.push(toRuleItem(block));
-  }
-  return dedupeAndSortItems(items);
-}
-
-async function readQoderManagedItems(rulesDir: string): Promise<RuleItem[]> {
-  const statePath = path.join(rulesDir, QODER_MANAGED_RULE_STATE_FILE);
-  if (await pathExists(statePath)) {
-    try {
-      const raw = await fs.readFile(statePath, 'utf-8');
-      const parsed = JSON.parse(raw) as unknown;
-      const itemsRaw =
-        typeof parsed === 'object' && parsed !== null && 'items' in parsed && Array.isArray((parsed as { items: unknown }).items)
-          ? (parsed as { items: Array<{ content?: unknown }> }).items
-          : [];
-      return dedupeAndSortItems(
-        itemsRaw
-          .map((item) => (typeof item?.content === 'string' ? toRuleItem(item.content) : null))
-          .filter((item): item is RuleItem => item !== null),
-      );
-    } catch {
-      // Fall back to parsing the managed markdown file below.
-    }
-  }
-
-  const targetPath = path.join(rulesDir, QODER_MANAGED_RULE_FILE);
-  if (!(await pathExists(targetPath))) return [];
-  try {
-    const content = await fs.readFile(targetPath, 'utf-8');
-    return parseLegacyQoderManagedRule(content);
-  } catch {
-    return [];
-  }
-}
-
-async function writeQoderManagedItems(rulesDir: string, items: RuleItem[]): Promise<void> {
-  const sorted = dedupeAndSortItems(items);
-  await ensureDir(rulesDir);
-  await fs.writeFile(path.join(rulesDir, QODER_MANAGED_RULE_FILE), renderQoderManagedRule(sorted), 'utf-8');
-  await fs.writeFile(
-    path.join(rulesDir, QODER_MANAGED_RULE_STATE_FILE),
-    JSON.stringify({ version: 1, items: sorted }, null, 2) + '\n',
-    'utf-8',
-  );
-}
 
 type SyncStatus = 'new' | 'identical' | 'preserved';
 const STATUS_LABELS: Record<SyncStatus, string> = {
@@ -172,15 +84,20 @@ export async function cmdRulesSync(
   flags: ParsedFlags,
   ctx: CliRunContext,
 ): Promise<number> {
-  const homeDir = os.homedir();
+  if (flags.scope !== undefined && flags.scope !== 'local' && flags.scope !== 'global') {
+    process.stderr.write('Invalid rules scope. Use --scope local or --scope global.\n');
+    return 1;
+  }
   const dryRun = !!flags['dry-run'];
-  const force = !!flags.force;
+  const force = !!flags.force || !!flags.overwrite;
   const interactive = process.stdin.isTTY ?? false;
   const scopeFlag = typeof flags.scope === 'string' ? flags.scope : undefined;
   const cwdFlag = typeof flags.cwd === 'string' ? flags.cwd : undefined;
 
-  const centralItems = await readCentralGlobalRuleItems();
-  if (centralItems.length === 0) {
+  const allCentralItems = await readCentralGlobalRuleItems();
+  const centralItems = positionals.length === 0 || positionals.some((name) => name === '_global' || name === '_global.md' || name === '_global.json' || name === 'agent-plugins-global') ? allCentralItems : [];
+  const files = await centralRuleFiles();
+  if (centralItems.length === 0 && files.length === 0) {
     process.stderr.write(
       `${ANSI.red}No central global rules found.${ANSI.reset}\n` +
         `Run ${ANSI.bold}ap rules collect${ANSI.reset} first to collect rules from a target.\n`,
@@ -202,21 +119,45 @@ export async function cmdRulesSync(
 
   let synced = 0;
   let skipped = 0;
+  let failed = 0;
+  const visited = new Set<string>();
 
   for (const adapter of selected) {
     const targetConfig = config.targets[adapter.id];
     const defaultScope = scopeFlag ? targetConfig?.defaultScope : isQoderFamily(adapter.id) ? 'local' : targetConfig?.defaultScope;
-    const { scope, projectRoot } = await resolveTargetContext({
+    const { scope, projectRoot, homeDir } = await resolveTargetContext({
       scopeFlag,
       cwdFlag,
       defaultScope,
       currentCwd: ctx.cwd,
     });
+    const capability = getRuleCapability(adapter.id);
+    if (capability.kind !== 'prompt' || (isQoderFamily(adapter.id) && scope === 'global')) {
+      process.stderr.write(`Unsupported rules sync for ${adapter.label} (${scope}). ${promptRuleAlternative(adapter.id)}\n`);
+      failed++;
+      continue;
+    }
+    const rulesDir = adapter.resolveRulesDir({ scope, projectRoot, homeDir });
+    const destinationId = scope === 'local' || rulesDir ? `${scope}:${rulesDir}` : `${scope}:${adapter.id}`;
+    if (visited.has(destinationId)) { skipped++; continue; }
+    visited.add(destinationId);
+    if (scope === 'local' && !rulesDir) {
+      process.stderr.write(`Unsupported local rules destination for ${adapter.label}. ${promptRuleAlternative(adapter.id)}\n`);
+      failed++;
+      continue;
+    }
+    const targetLocalItems = scope === 'local' && centralItems.length > 0 ? await readManagedRuleItems(rulesDir, adapter.id) : [];
+    const fileResult = await syncRuleFiles({ adapter, rulesDir, names: positionals, dryRun, force, interactive, includeRules: targetConfig?.includeRules, reservedManaged: scope === 'local' && centralItems.length > 0 });
+    synced += fileResult.count;
+    if (fileResult.failed) failed++;
+    if (centralItems.length === 0) {
+      if (fileResult.count === 0) { process.stderr.write(`No matching modular rules for ${adapter.label} (${scope}). ${promptRuleAlternative(adapter.id)}\n`); failed++; }
+      continue;
+    }
 
-    if (isQoderFamily(adapter.id) && scope === 'local') {
-      const rulesDir = adapter.resolveRulesDir({ scope, projectRoot, homeDir });
-      const targetPath = path.join(rulesDir, QODER_MANAGED_RULE_FILE);
-      const targetItems = await readQoderManagedItems(rulesDir);
+    if (scope === 'local') {
+      const targetPath = path.join(rulesDir, managedRuleFile(adapter.id));
+      const targetItems = targetLocalItems;
       const { toAdd, alreadyIn, onlyInTarget, allItems } = buildSyncPreview(centralItems, targetItems);
 
       process.stdout.write(`\n${getColoredLabel(adapter)} (${targetPath}):\n`);
@@ -259,7 +200,7 @@ export async function cmdRulesSync(
       }
 
       const merged = mergeItems(targetItems, selectedToAdd);
-      await writeQoderManagedItems(rulesDir, merged);
+      await writeManagedRuleItems(rulesDir, merged, adapter.id);
       process.stdout.write(
         `  ${ANSI.green}Synced${ANSI.reset} +${selectedToAdd.length} rules (target now ${merged.length} items)\n`,
       );
@@ -267,18 +208,10 @@ export async function cmdRulesSync(
       continue;
     }
 
-    if (isQoderFamily(adapter.id) && scope === 'global') {
-      process.stderr.write(
-        `${ANSI.dim}Skipped ${getColoredLabel(adapter)}: global rules are not supported; use --scope local${ANSI.reset}\n`,
-      );
-      skipped++;
-      continue;
-    }
-
     const store = getGlobalRulesStore(adapter.id, homeDir);
     if (!store) {
       process.stderr.write(`${ANSI.dim}Skipped ${getColoredLabel(adapter)}: no global rules store${ANSI.reset}\n`);
-      skipped++;
+      failed++;
       continue;
     }
 
@@ -332,7 +265,7 @@ export async function cmdRulesSync(
   }
 
   process.stdout.write(
-    `\n${ANSI.dim}Summary:${ANSI.reset} ${synced} synced${skipped > 0 ? `, ${skipped} skipped` : ''}\n`,
+    `\n${ANSI.dim}Summary:${ANSI.reset} ${synced} synced${skipped > 0 ? `, ${skipped} skipped` : ''}${failed > 0 ? `, ${failed} unsupported/conflicted` : ''}\n`,
   );
-  return 0;
+  return failed > 0 || selected.length === 0 ? 1 : 0;
 }

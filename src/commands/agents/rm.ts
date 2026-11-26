@@ -1,9 +1,10 @@
 import { loadConfig } from '../../core/config.js';
 import { loadRegistry, saveRegistry, normalizeRepoUrl, removeAgentFromRepo } from '../../core/registry.js';
-import { loadSyncState, makeContextId, saveSyncState } from '../../core/sync-state.js';
+import { loadSyncState, clearSyncItemForContext, saveSyncState } from '../../core/sync-state.js';
 import { listCentralAgentItems, resolveCentralAgentPath } from '../../core/agent-store.js';
 import { ensureDir, pathExists } from '../../util/fs-utils.js';
 import { removeItem } from '../../util/item-utils.js';
+import { assertArtifactName } from '../../util/artifact-name.js';
 import {
   filterAgentAdapters,
   getAdapters,
@@ -63,6 +64,7 @@ export async function cmdAgentsRemove(positionals: string[], flags: ParsedFlags,
     return await removeByRepo(firstArg, registry, dryRun, interactive);
   }
 
+  for (const name of args) assertArtifactName(name, 'agent');
   if (targetFlag) {
     return await removeFromTargetDirect(args, targetFlag, flags, ctx, dryRun);
   }
@@ -211,13 +213,13 @@ async function promptCascadeDelete(
     if (!(await pathExists(c.path))) continue;
     await removeItem(c.path);
 
-    const contextId = makeContextId({
+    clearSyncItemForContext(syncState, {
       target: c.adapterId,
       scope: c.scope,
       projectRoot: c.projectRoot,
+      resource: 'agents',
+      name: c.agentName,
     });
-    const context = syncState.contexts[contextId];
-    if (context?.agents) delete context.agents[c.agentName];
 
     process.stdout.write(`Removed: ${c.agentName} (${c.adapterLabel})\n`);
   }
@@ -278,13 +280,13 @@ async function interactiveRemoveFromTools(
     if (!(await pathExists(agent.path))) continue;
     await removeItem(agent.path);
 
-    const contextId = makeContextId({
+    clearSyncItemForContext(syncState, {
       target: agent.adapterId,
       scope: agent.scope,
       projectRoot: agent.projectRoot,
+      resource: 'agents',
+      name: agent.name,
     });
-    const context = syncState.contexts[contextId];
-    if (context?.agents) delete context.agents[agent.name];
 
     process.stdout.write(`Removed: ${agent.name} (${agent.adapterLabel})\n`);
   }
@@ -347,13 +349,13 @@ async function interactiveRemoveFromTarget(flags: ParsedFlags, ctx: CliRunContex
     if (!(await pathExists(agent.path))) continue;
     await removeItem(agent.path);
 
-    const contextId = makeContextId({
+    clearSyncItemForContext(syncState, {
       target: agent.adapterId,
       scope: agent.scope,
       projectRoot: agent.projectRoot,
+      resource: 'agents',
+      name: agent.name,
     });
-    const context = syncState.contexts[contextId];
-    if (context?.agents) delete context.agents[agent.name];
     process.stdout.write(`Removed: ${agent.name} (${agent.adapterLabel})\n`);
   }
   await saveSyncState(syncState);
@@ -464,13 +466,6 @@ async function removeFromTargetDirect(
   const syncState = await loadSyncState();
   let removed = 0;
 
-  const contextId = makeContextId({
-    target: adapter.id,
-    scope,
-    projectRoot: scope === 'local' ? projectRoot : undefined,
-  });
-  const context = syncState.contexts[contextId];
-
   for (const name of agents) {
     const agent = await resolveNamedTargetAgentPath(adapter, destAgentsDir, name);
     if (!agent) {
@@ -483,7 +478,10 @@ async function removeFromTargetDirect(
       continue;
     }
     await removeItem(agent.path);
-    if (context?.agents) delete context.agents[name];
+    clearSyncItemForContext(syncState, {
+      target: adapter.id, scope, projectRoot: scope === 'local' ? projectRoot : undefined,
+      resource: 'agents', name,
+    });
     removed++;
     process.stdout.write(`Removed: ${name} (${getColoredLabel(adapter)})\n`);
   }

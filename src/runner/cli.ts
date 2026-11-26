@@ -10,6 +10,7 @@ import { cmdSkillsSync } from '../commands/skills/sync.js';
 import { cmdSkillsUpdate } from '../commands/skills/update.js';
 import { cmdSkillsShow } from '../commands/skills/show.js';
 import { cmdSkillsOrganize } from '../commands/skills/organize.js';
+import { cmdSkillsMigrate } from '../commands/skills/migrate.js';
 import { cmdAgentsAdd } from '../commands/agents/add.js';
 import { cmdAgentsCollect } from '../commands/agents/collect.js';
 import { cmdAgentsFind } from '../commands/agents/find.js';
@@ -28,6 +29,7 @@ import { cmdCommandsSync } from '../commands/commands/sync.js';
 import { cmdCommandsUpdate } from '../commands/commands/update.js';
 import { cmdCommandsShow } from '../commands/commands/show.js';
 import { cmdCommandsOrganize } from '../commands/commands/organize.js';
+import { cmdCommandsMigrate } from '../commands/commands/migrate.js';
 import { cmdRulesAdd } from '../commands/rules/add.js';
 import { cmdRulesCollect } from '../commands/rules/collect.js';
 import { cmdRulesFind } from '../commands/rules/find.js';
@@ -70,6 +72,14 @@ export async function runCli(argv: string[], ctx: CliRunContext): Promise<number
   }
 
   const { positionals, flags } = parseOptions(rest);
+  if (flags.scope !== undefined && (typeof flags.scope !== 'string' || !['local', 'global'].includes(flags.scope))) {
+    process.stderr.write('--scope requires exactly one value: local or global.\n');
+    return 1;
+  }
+  if (flags.surface !== undefined && (typeof flags.surface !== 'string' || !['app', 'ide', 'cli'].includes(flags.surface))) {
+    process.stderr.write('--surface requires exactly one value: app, ide or cli.\n');
+    return 1;
+  }
   const group = path[0];
   const cmd = path[1] ?? 'help';
 
@@ -115,6 +125,8 @@ async function dispatchSkills(
       return await cmdSkillsSync(positionals, flags, ctx);
     case 'collect':
       return await cmdSkillsCollect(positionals, flags, ctx);
+    case 'migrate':
+      return await cmdSkillsMigrate(positionals, flags, ctx);
     case 'find':
       return await cmdSkillsFind(positionals, flags, ctx);
     case 'list':
@@ -137,6 +149,8 @@ async function dispatchCommands(
   ctx: CliRunContext,
 ): Promise<number> {
   switch (cmd) {
+    case 'migrate':
+      return await cmdCommandsMigrate(positionals, flags, ctx);
     case 'add':
       return await cmdCommandsAdd(positionals, flags, ctx);
     case 'rm':

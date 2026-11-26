@@ -67,10 +67,11 @@ describe('mcp-transform', () => {
     expect(converted.lossy).toBe(false);
   });
 
-  it('marks codex conversion as lossy when unsupported fields exist', () => {
+  it('preserves supported Codex enablement, timeout, and native headers', () => {
     const parsed = parseMcpToCanonical({
-      type: 'sse',
-      url: 'https://example.com/sse',
+      type: 'streamable-http',
+      url: 'https://example.com/mcp',
+      headers: { Authorization: 'test-token' },
       enabled: true,
       tool_timeout_sec: 30,
     });
@@ -79,10 +80,11 @@ describe('mcp-transform', () => {
     const converted = serializeCanonicalMcpForTarget(parsed.canonical!, 'codex');
     expect(converted.def).toBeDefined();
     expect(converted.def?.type).toBeUndefined();
-    expect(converted.def?.url).toBe('https://example.com/sse');
-    expect(converted.lossy).toBe(true);
-    expect(converted.lossyReasons).toContain('enabled');
-    expect(converted.lossyReasons).toContain('tool_timeout_sec');
+    expect(converted.def?.url).toBe('https://example.com/mcp');
+    expect(converted.def?.http_headers).toEqual({ Authorization: 'test-token' });
+    expect(converted.def?.enabled).toBe(true);
+    expect(converted.def?.tool_timeout_sec).toBe(30);
+    expect(converted.lossy).toBe(false);
   });
 
   it('marks unsupported transport as incompatible', () => {
@@ -164,5 +166,39 @@ describe('mcp-transform', () => {
     const syncBaseline = computeCanonicalMcpHash(parseMcpToCanonical(targetDef!).canonical!);
     const collectHash = computeCanonicalMcpHash(parseMcpToCanonical(normalizeCentralMcpDef(central).def!).canonical!);
     expect(syncBaseline).toBe(collectHash);
+  });
+
+  it('decodes native OpenCode local and remote definitions', () => {
+    expect(parseMcpToCanonical({ type: 'local', command: ['npx', '-y', 'pkg'], environment: { A: '1' }, timeout: 45000 }, 'opencode').canonical)
+      .toEqual({ type: 'stdio', command: 'npx', args: ['-y', 'pkg'], env: { A: '1' }, tool_timeout_sec: 45 });
+    expect(parseMcpToCanonical({ type: 'remote', url: 'https://example.com/mcp', enabled: false }, 'opencode').canonical)
+      .toEqual({ type: 'streamable-http', url: 'https://example.com/mcp', enabled: false });
+  });
+
+  it('decodes Antigravity serverUrl and native enablement/timeout', () => {
+    expect(parseMcpToCanonical({ serverUrl: 'https://example.com/mcp', disabled: true, timeoutSeconds: 600 }, 'antigravity').canonical)
+      .toEqual({ type: 'streamable-http', url: 'https://example.com/mcp', enabled: false, tool_timeout_sec: 600 });
+    expect(parseMcpToCanonical({ httpUrl: 'https://example.com/sse' }, 'antigravity').canonical).toBeNull();
+  });
+
+  it('keeps canonical hashes stable across all native schemas', () => {
+    for (const type of ['stdio', 'streamable-http'] as const) {
+      const canonical = type === 'stdio'
+        ? { type, command: 'npx', args: ['-y', 'pkg'], env: { A: '1' }, enabled: false, tool_timeout_sec: 45 }
+        : { type, url: 'https://example.com/mcp', headers: { A: '1' }, enabled: false, tool_timeout_sec: 45 };
+      for (const target of ['codex', 'antigravity', 'opencode'] as const) {
+        const encoded = serializeCanonicalMcpForTarget(canonical, target);
+        expect(encoded.def).not.toBeNull();
+        const decoded = parseMcpToCanonical(encoded.def!, target);
+        expect(decoded.canonical).not.toBeNull();
+        expect(computeCanonicalMcpHash(decoded.canonical!)).toBe(computeCanonicalMcpHash(canonical));
+      }
+    }
+  });
+
+  it('does not silently turn legacy SSE into Streamable HTTP', () => {
+    for (const target of ['codex', 'antigravity', 'opencode'] as const) {
+      expect(serializeCanonicalMcpForTarget({ type: 'sse', url: 'https://example.com/sse' }, target).def).toBeNull();
+    }
   });
 });

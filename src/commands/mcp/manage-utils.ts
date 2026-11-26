@@ -2,9 +2,10 @@
  * MCP 目标工具扫描工具函数。
  * 提供从目标工具配置文件中读取和查找 MCP 服务器定义的能力。
  */
-import { getColoredLabel, getAdapters, type TargetAdapter, type Scope } from '../../targets/adapters.js';
+import { getColoredLabel, getAdapters, type TargetAdapter, type TargetId, type Scope } from '../../targets/adapters.js';
 import { resolveTargetContext } from '../../util/scope.js';
 import { readMcpServers } from '../../util/mcp-config-io.js';
+import { resolvePathIdentity } from '../../util/path-identity.js';
 import type { ConfigV1 } from '../../core/config.js';
 import type { McpServerDef } from '../../core/mcp-types.js';
 
@@ -13,7 +14,7 @@ import type { McpServerDef } from '../../core/mcp-types.js';
 export type TargetMcpServer = {
   name: string;
   def: McpServerDef;
-  adapterId: string;
+  adapterId: TargetId;
   adapterLabel: string;
   scope: Scope;
   projectRoot?: string;
@@ -31,6 +32,7 @@ export async function gatherTargetMcpServers(params: {
 }): Promise<TargetMcpServer[]> {
   const { adapters, config, scopeFlag, cwdFlag, currentCwd } = params;
   const allServers: TargetMcpServer[] = [];
+  const scannedPaths = new Set<string>();
 
   for (const adapter of adapters) {
     if (!adapter.resolveMcpConfig) continue;
@@ -45,6 +47,10 @@ export async function gatherTargetMcpServers(params: {
 
     const mcpSpec = adapter.resolveMcpConfig({ scope, projectRoot, homeDir });
     if (!mcpSpec) continue;
+
+    const identity = await resolvePathIdentity(mcpSpec.configPath);
+    if (scannedPaths.has(identity)) continue;
+    scannedPaths.add(identity);
 
     const servers = await readMcpServers(mcpSpec);
     for (const [name, def] of Object.entries(servers)) {
@@ -67,7 +73,7 @@ export async function gatherTargetMcpServers(params: {
 export type SyncedMcpCopy = {
   serverName: string;
   def: McpServerDef;
-  adapterId: string;
+  adapterId: TargetId;
   adapterLabel: string;
   scope: Scope;
   projectRoot?: string;
@@ -84,6 +90,7 @@ export async function findSyncedMcpCopies(params: {
   const { serverNames, config, currentCwd } = params;
   const adapters = getAdapters();
   const copies: SyncedMcpCopy[] = [];
+  const scannedPaths = new Set<string>();
 
   for (const adapter of adapters) {
     if (!adapter.resolveMcpConfig) continue;
@@ -96,6 +103,10 @@ export async function findSyncedMcpCopies(params: {
 
     const mcpSpec = adapter.resolveMcpConfig({ scope, projectRoot, homeDir });
     if (!mcpSpec) continue;
+
+    const identity = await resolvePathIdentity(mcpSpec.configPath);
+    if (scannedPaths.has(identity)) continue;
+    scannedPaths.add(identity);
 
     const servers = await readMcpServers(mcpSpec);
     for (const name of serverNames) {

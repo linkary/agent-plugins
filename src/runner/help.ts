@@ -105,7 +105,7 @@ function formatMainHelp(): string {
   lines.push('');
   lines.push('Environment:');
   lines.push('  APG_HOME / AGENT_PLUGINS_HOME  Override ~/.agent-plugins');
-  lines.push('  CODEX_HOME                     Override ~/.codex (Codex global scope)');
+  lines.push('  CODEX_HOME                     Override native Codex config/agents/legacy roots; shared skills stay in ~/.agents/skills');
   lines.push('  AP_CURSOR_USER_RULES_FILE      Override Cursor User Rules storage with a plain text file');
   lines.push('');
 

@@ -10,10 +10,18 @@ dist/
 .gemini/
 .agent/
 .agents/
+!.agents/
+.agents/*
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/agent-plugins-video/
 
 AGENT.md
 
 # Scratch
 .foo/
-video/
+video/node_modules/
+video/out/
+video/.palette.png
 cursor-tmp/
+.client-probe-reports/

@@ -1,77 +1,172 @@
-/**
- * 格式感知的 MCP 配置文件读写层。
- * 支持 JSON 和 TOML 格式的非破坏性 read-modify-write。
- *
- * 副作用：读写目标工具的配置文件。
- * 限制：TOML 格式的 round-trip 不会保留注释。
- */
+/** Strict MCP configuration I/O. JSON/JSONC edits preserve comments; TOML preserves values. */
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
-import { ensureDir, pathExists } from './fs-utils.js';
+import { parse as parseToml } from 'smol-toml';
+import { applyEdits, modify, parse as parseJsonc, printParseErrorCode, type ParseError } from 'jsonc-parser';
+import { ensureDir } from './fs-utils.js';
+import { resolvePathIdentity } from './path-identity.js';
+import { getManagedMcpKeys } from './mcp-transform.js';
+import { editTomlMcpServer } from './mcp-toml-edit.js';
 import type { McpConfigSpec, McpServerDef } from '../core/mcp-types.js';
 
-// ─── 格式分发 ────────────────────────────────────────────────────────────
+type ConfigDocument = { config: Record<string, unknown>; raw: string; exists: boolean };
 
-type FormatOps = {
-  parse: (raw: string) => Record<string, unknown>;
-  stringify: (config: Record<string, unknown>) => string;
-};
-
-/** 按格式区分的序列化/反序列化操作 */
-const FORMAT_OPS: Record<McpConfigSpec['format'], FormatOps> = {
-  json: {
-    parse: (raw) => JSON.parse(raw) as Record<string, unknown>,
-    stringify: (config) => JSON.stringify(config, null, 2) + '\n',
-  },
-  toml: {
-    parse: (raw) => parseToml(raw) as Record<string, unknown>,
-    stringify: (config) => stringifyToml(config) + '\n',
-  },
-};
-
-// ─── 内部：读取现有配置（复用于 write 和 remove） ────────────────────────
-
-/** 读取并解析配置文件，文件不存在或解析失败时返回空对象 */
-async function readExistingConfig(spec: McpConfigSpec): Promise<Record<string, unknown>> {
-  if (!(await pathExists(spec.configPath))) return {};
+/** Lock the complete AP read-modify-write, including writes through symlink aliases. */
+async function withConfigLock<T>(spec: McpConfigSpec, operation: () => Promise<T>): Promise<T> {
+  const destination = await resolvePathIdentity(spec.configPath);
+  await ensureDir(path.dirname(destination));
+  const lockPath = destination + '.ap-mcp.lock';
+  let lock;
   try {
-    const raw = await fs.readFile(spec.configPath, 'utf8');
-    return FORMAT_OPS[spec.format].parse(raw);
-  } catch {
-    return {};
+    lock = await fs.open(lockPath, 'wx', 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new Error('MCP configuration is being updated ' + spec.configPath + '; retry after the other operation finishes. Lock file: ' + lockPath + '. If an AP process stopped unexpectedly, confirm no AP operation is running before removing this lock.', { cause: error });
+    }
+    throw error;
+  }
+  try {
+    await lock.writeFile(String(process.pid) + '\n');
+    return await operation();
+  } finally {
+    await lock.close();
+    await fs.rm(lockPath, { force: true });
   }
 }
 
-// ─── 公共 API ────────────────────────────────────────────────────────────
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
 
-/** 读取目标配置文件中所有 MCP 服务器定义 */
+function validateConfig(config: unknown, spec: McpConfigSpec): Record<string, unknown> {
+  if (!isRecord(config)) throw new Error('root must be an object');
+  if (Object.hasOwn(config, spec.serversKey)) {
+    const servers = config[spec.serversKey];
+    if (!isRecord(servers)) throw new Error(spec.serversKey + ' must be an object');
+    for (const [name, def] of Object.entries(servers)) {
+      if (!isRecord(def)) throw new Error('server ' + JSON.stringify(name) + ' must be an object');
+    }
+  }
+  return config;
+}
+
+/** Only ENOENT is an absent config. No read, parse, or shape failure can permit writing. */
+async function readDocument(spec: McpConfigSpec): Promise<ConfigDocument> {
+  let raw: string;
+  try {
+    raw = await fs.readFile(spec.configPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { config: {}, raw: '{}', exists: false };
+    throw new Error('Cannot read MCP configuration ' + spec.configPath, { cause: error });
+  }
+  try {
+    let parsed: unknown;
+    if (spec.format === 'toml') parsed = parseToml(raw);
+    else if (spec.format === 'json') parsed = JSON.parse(raw);
+    else {
+      const errors: ParseError[] = [];
+      parsed = parseJsonc(raw, errors, { allowTrailingComma: true });
+      if (errors.length) throw new Error(printParseErrorCode(errors[0]!.error) + ' at offset ' + errors[0]!.offset);
+    }
+    return { config: validateConfig(parsed, spec), raw, exists: true };
+  } catch (error) {
+    throw new Error('Invalid MCP configuration ' + spec.configPath + ': ' + (error as Error).message, { cause: error });
+  }
+}
+
+/** Atomically replace an AP-locked existing file, or create a new file without clobbering a competing creator. */
+async function saveDocument(spec: McpConfigSpec, document: ConfigDocument, raw: string): Promise<void> {
+  if (document.exists && raw === document.raw) return;
+  const destination = document.exists ? await fs.realpath(spec.configPath) : spec.configPath;
+  if (document.exists && (await fs.readFile(destination, 'utf8')) !== document.raw) {
+    throw new Error('MCP configuration changed while updating ' + spec.configPath + '; retry after reviewing it');
+  }
+  await ensureDir(path.dirname(destination));
+  const mode = document.exists ? (await fs.stat(destination)).mode & 0o777 : 0o600;
+  const temporary = destination + '.tmp-' + process.pid + '-' + Math.random().toString(16).slice(2);
+  try {
+    await fs.writeFile(temporary, raw, { encoding: 'utf8', mode });
+    if (document.exists) {
+      if ((await fs.readFile(destination, 'utf8')) !== document.raw) {
+        throw new Error('MCP configuration changed while updating ' + spec.configPath + '; retry after reviewing it');
+      }
+      await fs.rename(temporary, destination);
+    } else {
+      try {
+        await fs.link(temporary, destination);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw new Error('MCP configuration changed while updating ' + spec.configPath + '; retry after reviewing it', { cause: error });
+        }
+        throw error;
+      }
+    }
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+}
+
+function editJson(raw: string, editPath: string[], value: unknown): string {
+  return applyEdits(raw, modify(raw, editPath, value, {
+    formattingOptions: { insertSpaces: true, tabSize: 2, eol: raw.includes('\r\n') ? '\r\n' : '\n' },
+  }));
+}
+
 export async function readMcpServers(spec: McpConfigSpec): Promise<Record<string, McpServerDef>> {
-  const config = await readExistingConfig(spec);
-  const servers = config[spec.serversKey];
-  if (servers && typeof servers === 'object' && !Array.isArray(servers)) {
-    return servers as Record<string, McpServerDef>;
-  }
-  return {};
+  const { config } = await readDocument(spec);
+  return (config[spec.serversKey] ?? {}) as Record<string, McpServerDef>;
 }
 
-/** 将 MCP 服务器定义写入（合并到）目标配置文件 */
+/** Update ap-managed fields only; native OAuth, cwd, tool permissions, etc. are retained. */
 export async function writeMcpServer(spec: McpConfigSpec, name: string, def: McpServerDef): Promise<void> {
-  await ensureDir(path.dirname(spec.configPath));
-  const config = await readExistingConfig(spec);
-  const servers = (config[spec.serversKey] ?? {}) as Record<string, McpServerDef>;
-  servers[name] = def;
-  config[spec.serversKey] = servers;
-  await fs.writeFile(spec.configPath, FORMAT_OPS[spec.format].stringify(config), 'utf8');
+  if (!isRecord(def)) throw new Error('MCP server definition must be an object');
+  return withConfigLock(spec, () => writeMcpServerLocked(spec, name, def));
 }
 
-/** 从目标配置文件中移除指定 MCP 服务器，返回是否成功 */
+async function writeMcpServerLocked(spec: McpConfigSpec, name: string, def: McpServerDef): Promise<void> {
+  const document = await readDocument(spec);
+  const servers = (document.config[spec.serversKey] ?? {}) as Record<string, McpServerDef>;
+  const previous = Object.hasOwn(servers, name) ? servers[name]! : undefined;
+  const merged = { ...previous };
+  const managedKeys = getManagedMcpKeys(spec.target);
+  for (const key of managedKeys) delete merged[key];
+  const next = { ...merged, ...def };
+
+  let raw: string;
+  if (spec.format === 'toml') {
+    raw = editTomlMcpServer(document.exists ? document.raw : '', spec.serversKey, name, next);
+  } else {
+    raw = document.raw;
+    if (!previous) raw = editJson(raw, [spec.serversKey, name], next);
+    else {
+      for (const key of managedKeys) {
+        if (Object.hasOwn(previous, key) && !Object.hasOwn(next, key)) {
+          raw = editJson(raw, [spec.serversKey, name, key], undefined);
+        }
+      }
+      for (const [key, value] of Object.entries(def)) {
+        if (JSON.stringify(previous[key]) !== JSON.stringify(value)) {
+          raw = editJson(raw, [spec.serversKey, name, key], value);
+        }
+      }
+    }
+    if (!raw.endsWith('\n')) raw += '\n';
+  }
+  await saveDocument(spec, document, raw);
+}
+
 export async function removeMcpServer(spec: McpConfigSpec, name: string): Promise<boolean> {
-  const config = await readExistingConfig(spec);
-  const servers = config[spec.serversKey] as Record<string, McpServerDef> | undefined;
-  if (!servers || !(name in servers)) return false;
-  delete servers[name];
-  config[spec.serversKey] = servers;
-  await fs.writeFile(spec.configPath, FORMAT_OPS[spec.format].stringify(config), 'utf8');
+  return withConfigLock(spec, () => removeMcpServerLocked(spec, name));
+}
+
+async function removeMcpServerLocked(spec: McpConfigSpec, name: string): Promise<boolean> {
+  const document = await readDocument(spec);
+  const servers = document.config[spec.serversKey] as Record<string, McpServerDef> | undefined;
+  if (!servers || !Object.hasOwn(servers, name)) return false;
+  let raw: string;
+  if (spec.format === 'toml') {
+    raw = editTomlMcpServer(document.raw, spec.serversKey, name);
+  } else raw = editJson(document.raw, [spec.serversKey, name], undefined);
+  await saveDocument(spec, document, raw);
   return true;
 }

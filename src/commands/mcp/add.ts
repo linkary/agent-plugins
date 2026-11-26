@@ -31,7 +31,7 @@ export async function cmdMcpAdd(positionals: string[], flags: ParsedFlags, _ctx:
   const force = flags.force === true || flags.overwrite === true;
   const dryRun = flags['dry-run'] === true;
 
-  await ensureCentralMcpStore();
+  if (!dryRun) await ensureCentralMcpStore();
 
   // 从 flags 收集参数
   let name = typeof flags.name === 'string' ? flags.name : positionals[0] || undefined;

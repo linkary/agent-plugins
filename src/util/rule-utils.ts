@@ -50,8 +50,9 @@ export async function scanRuleFileEntries(rootDir: string): Promise<RuleFileEntr
     let items: fs.Dirent[];
     try {
       items = await fs.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw err;
     }
 
     items.sort((a, b) => a.name.localeCompare(b.name));

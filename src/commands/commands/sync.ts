@@ -15,6 +15,7 @@ import { createConflictResolver } from '../../util/sync-conflict.js';
 import { classifySyncStatus, isGatedStatus, type SyncStatus } from '../../util/sync-status.js';
 import {
   filterCommandAdapters,
+  filterCommandSyncAdapters,
   getAdapters,
   getColoredLabel,
   type Scope,
@@ -22,7 +23,8 @@ import {
 } from '../../targets/adapters.js';
 import { selectTargetAdapters } from '../../targets/select-targets.js';
 import { resolveTargetContext } from '../../util/scope.js';
-import { loadSyncState, makeContextId, saveSyncState } from '../../core/sync-state.js';
+import { loadSyncState, saveSyncState } from '../../core/sync-state.js';
+import { makeCommandContextId } from '../../util/command-binding.js';
 import { loadConfig } from '../../core/config.js';
 import { syncDirectoryCommand, syncFileCommand } from '../../util/command-transform.js';
 import { parseCommandMeta } from '../../util/command-meta.js';
@@ -66,14 +68,22 @@ export async function cmdCommandsSync(positionals: string[], flags: ParsedFlags,
   const scopeFlag = typeof flags.scope === 'string' ? flags.scope : undefined;
   const cwdFlag = typeof flags.cwd === 'string' ? flags.cwd : undefined;
 
-  const adapters = filterCommandAdapters(getAdapters());
-  const selectedAdapters = await selectTargetAdapters({
+  const targetInputs = [flags.target].flat().filter((value): value is string => typeof value === 'string')
+    .flatMap((value) => value.split(/[,，]/)).map((value) => value.trim().toLowerCase());
+  const explicitlyRetired = targetInputs.some((value) => value === 'antigravity' || value === 'anti-gravity');
+  const adapters = explicitlyRetired ? filterCommandAdapters(getAdapters()) : filterCommandSyncAdapters(getAdapters());
+  const requestedAdapters = await selectTargetAdapters({
     adapters,
     flags,
     interactive,
     mode: 'multi',
     promptMessage: 'Select sync target(s):',
   });
+  const hasRetiredTarget = requestedAdapters.some((adapter) => adapter.id === 'antigravity');
+  if (hasRetiredTarget) {
+    process.stderr.write('Antigravity legacy workflows stopped loading on 2026-10-19. Use "ap commands collect -t antigravity" to import legacy files, "ap commands migrate <name> -t antigravity" to create a central skill, then "ap skills sync -t antigravity" with an explicit scope.\n');
+  }
+  const selectedAdapters = filterCommandSyncAdapters(requestedAdapters);
   if (selectedAdapters.length === 0) return 1;
 
   const config = await loadConfig();
@@ -85,7 +95,7 @@ export async function cmdCommandsSync(positionals: string[], flags: ParsedFlags,
     process.stdout.write(
       `${ANSI.dim}Tip: use "ap commands collect" to import commands from targets, or "ap commands add" to add from a path/repo.${ANSI.reset}\n`,
     );
-    return 0;
+    return hasRetiredTarget ? 1 : 0;
   }
 
   const availableCommandNames = availableCommands.map((c) => c.name);
@@ -210,10 +220,12 @@ export async function cmdCommandsSync(positionals: string[], flags: ParsedFlags,
 
       if (destHash === srcHash) return { ...s, status: 'same' as const };
 
-      const contextId = makeContextId({
+      const contextId = await makeCommandContextId({
         target: s.adapter.id,
         scope: s.scope,
         projectRoot: s.scope === 'local' ? s.projectRoot : undefined,
+        commandsDir: s.destCommandsDir,
+        name: s.name,
       });
       const lastSync = syncState.contexts[contextId]?.commands?.[s.name];
       const status = classifySyncStatus({ destExists: true, srcHash, destHash, baselineHash: lastSync?.hash });
@@ -307,16 +319,25 @@ export async function cmdCommandsSync(positionals: string[], flags: ParsedFlags,
       continue;
     }
 
-    const contextId = makeContextId({
-      target: adapter.id,
-      scope,
-      projectRoot: scope === 'local' ? projectRoot : undefined,
-    });
-    const context =
-      syncState.contexts[contextId] ??
-      ({} as { skills?: Record<string, unknown>; commands?: Record<string, { hash: string; syncedAt: string }> });
-    syncState.contexts[contextId] = context;
-    context.commands ??= {};
+    const getBoundContext = async () => {
+      const contextId = await makeCommandContextId({
+        target: adapter.id,
+        scope,
+        projectRoot: scope === 'local' ? projectRoot : undefined,
+        commandsDir: destCommandsDir,
+        name,
+      });
+      const context = syncState.contexts[contextId] ?? { skills: {} };
+      syncState.contexts[contextId] = context;
+      context.commands ??= {};
+      return context;
+    };
+    const context = await getBoundContext();
+    const recordSync = async (hash: string) => {
+      // A write may replace a symlink or introduce resources; record the resulting paths.
+      const writtenContext = await getBoundContext();
+      writtenContext.commands![name] = { hash, syncedAt: new Date().toISOString() };
+    };
 
     const sharedResources = form === 'file' ? (await parseCommandMeta(mdPath)).resources : undefined;
     const srcHash = await computeCommandHash({
@@ -347,7 +368,7 @@ export async function cmdCommandsSync(positionals: string[], flags: ParsedFlags,
           commandName: name,
         });
       }
-      context.commands[name] = { hash: srcHash, syncedAt: new Date().toISOString() };
+      await recordSync(srcHash);
       process.stdout.write(`Synced: ${name} -> ${getColoredLabel(adapter)}\n`);
       continue;
     }
@@ -410,11 +431,11 @@ export async function cmdCommandsSync(positionals: string[], flags: ParsedFlags,
         commandName: name,
       });
     }
-    context.commands[name] = { hash: srcHash, syncedAt: new Date().toISOString() };
+    await recordSync(srcHash);
     process.stdout.write(`Synced: ${name} -> ${getColoredLabel(adapter)}\n`);
   }
 
   if (!dryRun) await saveSyncState(syncState);
 
-  return 0;
+  return hasRetiredTarget ? 1 : 0;
 }

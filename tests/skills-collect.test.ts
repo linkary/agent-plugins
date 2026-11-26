@@ -48,7 +48,7 @@ describe('skills collect', () => {
 
     const exitCode = await cmdSkillsCollect(
       ['demo-skill'],
-      { target: 'cursor', scope: 'local', cwd: tmpProjectRoot, force: true, overwrite: true },
+      { target: 'cursor', scope: 'local', native: true, cwd: tmpProjectRoot, force: true, overwrite: true },
       { cwd: tmpProjectRoot },
     );
 

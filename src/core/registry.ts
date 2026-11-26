@@ -1,5 +1,6 @@
 import { getRegistryPath } from '../util/apg-paths.js';
 import { pathExists, readJsonFile, writeJsonFileAtomic } from '../util/fs-utils.js';
+import type { McpConfigSpec } from './mcp-types.js';
 
 export type SkillSource =
   | { type: 'git'; url: string; ref?: string }
@@ -45,7 +46,14 @@ export type RuleRecord = {
 
 export type McpSource =
   | { type: 'manual' }
-  | { type: 'collected'; from: { target: string; scope: string } };
+  | { type: 'collected'; from: {
+      target: string;
+      scope: string;
+      configPath?: string;
+      format?: McpConfigSpec['format'];
+      serversKey?: string;
+      schema?: 'native' | 'legacy';
+    } };
 
 export type McpRecord = {
   name: string;

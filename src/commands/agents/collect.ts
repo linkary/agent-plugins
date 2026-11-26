@@ -8,7 +8,7 @@ import {
   resolveCentralAgentEntry,
   writeCentralAgentSpec,
 } from '../../core/agent-store.js';
-import { loadSyncState, makeContextId, saveSyncState } from '../../core/sync-state.js';
+import { loadSyncState, makeBoundContextId, saveSyncState } from '../../core/sync-state.js';
 import {
   type Scope,
   filterAgentAdapters,
@@ -143,10 +143,11 @@ export async function cmdAgentsCollect(positionals: string[], flags: ParsedFlags
     const destHash = existingEntry
       ? ((await computeAgentHashForTarget(existingEntry, agent.adapter)) ?? undefined)
       : undefined;
-    const contextId = makeContextId({
+    const contextId = await makeBoundContextId({
       target: agent.adapter.id,
       scope: agent.scope,
       projectRoot: agent.scope === 'local' ? agent.projectRoot : undefined,
+      destination: agent.sourceEntry.path,
     });
     const baselineHash = syncState.contexts[contextId]?.agents?.[agent.name]?.hash;
     const status = classifySyncStatus({ destExists: existingEntry !== null, srcHash, destHash, baselineHash });
@@ -301,10 +302,11 @@ export async function cmdAgentsCollect(positionals: string[], flags: ParsedFlags
       continue;
     }
 
-    const contextId = makeContextId({
+    const contextId = await makeBoundContextId({
       target: adapter.id,
       scope,
       projectRoot: scope === 'local' ? projectRoot : undefined,
+      destination: sourceEntry.path,
     });
     const context =
       syncState.contexts[contextId] ??

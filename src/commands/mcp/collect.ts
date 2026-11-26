@@ -11,11 +11,12 @@ import {
 } from '../../core/mcp-store.js';
 import { loadConfig } from '../../core/config.js';
 import { loadRegistry, saveRegistry } from '../../core/registry.js';
-import { loadSyncState, makeContextId, saveSyncState } from '../../core/sync-state.js';
+import { loadSyncState, makeBoundContextId, saveSyncState } from '../../core/sync-state.js';
 import { type Scope, getAdapters, getColoredLabel, type TargetAdapter } from '../../targets/adapters.js';
 import { selectTargetAdapters } from '../../targets/select-targets.js';
 import { resolveTargetContext } from '../../util/scope.js';
 import { readMcpServers } from '../../util/mcp-config-io.js';
+import { resolvePathIdentity } from '../../util/path-identity.js';
 import { promptChoice, promptMultiSelect } from '../../util/prompt.js';
 import { ANSI } from '../../util/ansi.js';
 import { filterMcpAdapters } from './manage-utils.js';
@@ -29,7 +30,7 @@ import {
 } from '../../util/sync-preview.js';
 import { classifySyncStatus, isAutoApplyStatus, isGatedStatus, type SyncStatus } from '../../util/sync-status.js';
 import fs from 'node:fs/promises';
-import type { McpServerDef } from '../../core/mcp-types.js';
+import type { McpServerDef, McpConfigSpec } from '../../core/mcp-types.js';
 import type { ParsedFlags } from '../../util/options.js';
 import type { CliRunContext } from '../../runner/cli.js';
 
@@ -42,6 +43,10 @@ type CollectEntry = {
   adapter: TargetAdapter;
   scope: Scope;
   projectRoot: string;
+  configPath: string;
+  sourceFormat: McpConfigSpec['format'];
+  serversKey: string;
+  legacy: boolean;
   status: CollectStatus;
   sourceMeta: SyncItemMetadata;
   centralMeta?: SyncItemMetadata | null;
@@ -57,6 +62,7 @@ const STATUS_LABELS: Record<CollectStatus, string> = {
 
 export async function cmdMcpCollect(positionals: string[], flags: ParsedFlags, ctx: CliRunContext) {
   const dryRun = flags['dry-run'] === true;
+  const legacy = flags.legacy === true;
   const force = flags.force === true || flags.overwrite === true;
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const scopeFlag = typeof flags.scope === 'string' ? flags.scope : undefined;
@@ -80,13 +86,14 @@ export async function cmdMcpCollect(positionals: string[], flags: ParsedFlags, c
   if (selectedAdapters.length === 0) return 1;
 
   const config = await loadConfig();
-  await ensureCentralMcpStore();
+  if (!dryRun) await ensureCentralMcpStore();
   const syncState = await loadSyncState();
   let incompatibleCount = 0;
   let duplicateConflictCount = 0;
 
   // Phase 1: 收集所有目标中的 MCP 服务器定义
   const allEntries: CollectEntry[] = [];
+  const scannedPaths = new Set<string>();
   for (const adapter of selectedAdapters) {
     if (!adapter.resolveMcpConfig) continue;
     const targetConfig = config.targets[adapter.id];
@@ -97,87 +104,103 @@ export async function cmdMcpCollect(positionals: string[], flags: ParsedFlags, c
       currentCwd: ctx.cwd,
     });
 
-    const mcpSpec = adapter.resolveMcpConfig({ scope, projectRoot, homeDir });
-    if (!mcpSpec) continue;
+    const params = { scope, projectRoot, homeDir };
+    const mcpSpecs = legacy ? adapter.resolveLegacyMcpConfigs?.(params) ?? []
+      : [adapter.resolveMcpConfig(params)].filter((spec): spec is McpConfigSpec => spec !== null);
+    if (mcpSpecs.length === 0) {
+      incompatibleCount++;
+      process.stderr.write(`${adapter.label} has no ${legacy ? 'legacy import' : 'MCP'} configuration in ${scope} scope. Use its current native MCP configuration.\n`);
+      continue;
+    }
+    for (const mcpSpec of mcpSpecs) {
+      const identity = await resolvePathIdentity(mcpSpec.configPath);
+      if (scannedPaths.has(identity)) continue;
+      scannedPaths.add(identity);
+      const servers = await readMcpServers(mcpSpec);
+      for (const [name, def] of Object.entries(servers)) {
+        if (positionals.length > 0 && !positionals.includes(name)) continue;
 
-    const servers = await readMcpServers(mcpSpec);
-    for (const [name, def] of Object.entries(servers)) {
-      if (positionals.length > 0 && !positionals.includes(name)) continue;
-
-      const parsed = parseMcpToCanonical(def);
-      if (!parsed.canonical) {
-        incompatibleCount++;
-        process.stderr.write(
-          `${ANSI.yellow}Skipped ${name} from ${adapter.label}:${ANSI.reset} ${parsed.error ?? 'invalid definition'}\n`,
-        );
-        continue;
-      }
-
-      const normalizedDef = normalizeCentralMcpDef(def);
-      if (!normalizedDef.def) {
-        incompatibleCount++;
-        process.stderr.write(
-          `${ANSI.yellow}Skipped ${name} from ${adapter.label}:${ANSI.reset} ${normalizedDef.error ?? 'invalid definition'}\n`,
-        );
-        continue;
-      }
-
-      // Baseline space is the direction-independent canonical hash, so a baseline
-      // written by `mcp sync` (target serialization) stays comparable here.
-      const canonicalHash = computeCanonicalMcpHash(parsed.canonical);
-      const sourceSize = computeMcpSerializedSize(normalizedDef.def);
-      const configStat = await fs.stat(mcpSpec.configPath).catch(() => null);
-      const sourceMeta: SyncItemMetadata = { sizeBytes: sourceSize, changedAtMs: configStat?.mtimeMs ?? Date.now() };
-      const centralDef = await readCentralMcpServer(name);
-      let status: CollectStatus;
-      let centralMeta: SyncItemMetadata | null = null;
-
-      const contextId = makeContextId({
-        target: adapter.id,
-        scope,
-        projectRoot: scope === 'local' ? projectRoot : undefined,
-      });
-      const baselineHash = syncState.contexts[contextId]?.mcp?.[name]?.hash;
-
-      if (!centralDef) {
-        status = 'new';
-      } else {
-        const parsedCentral = parseMcpToCanonical(centralDef);
-        const normalizedCentral = normalizeCentralMcpDef(centralDef);
-        if (!parsedCentral.canonical || !normalizedCentral.def) {
-          status = 'conflict';
-        } else {
-          const centralSize = computeMcpSerializedSize(normalizedCentral.def);
-          const centralPath = getCentralMcpPath(name);
-          const centralStat = await fs.stat(centralPath).catch(() => null);
-          centralMeta = { sizeBytes: centralSize, changedAtMs: centralStat?.mtimeMs ?? Date.now() };
-          const canonicalCentralHash = computeCanonicalMcpHash(parsedCentral.canonical);
-          status = classifySyncStatus({
-            destExists: true,
-            srcHash: canonicalHash,
-            destHash: canonicalCentralHash,
-            baselineHash,
-          });
+        const parsed = parseMcpToCanonical(def, legacy ? undefined : adapter.id);
+        if (!parsed.canonical) {
+          incompatibleCount++;
+          process.stderr.write(
+            `${ANSI.yellow}Skipped ${name} from ${adapter.label}:${ANSI.reset} ${parsed.error ?? 'invalid definition'}\n`,
+          );
+          continue;
         }
-      }
 
-      allEntries.push({
-        name,
-        def: normalizedDef.def,
-        hash: canonicalHash,
-        adapter,
-        scope,
-        projectRoot,
-        status,
-        sourceMeta,
-        centralMeta,
-      });
+        const normalizedDef = normalizeCentralMcpDef(def, legacy ? undefined : adapter.id);
+        if (!normalizedDef.def) {
+          incompatibleCount++;
+          process.stderr.write(
+            `${ANSI.yellow}Skipped ${name} from ${adapter.label}:${ANSI.reset} ${normalizedDef.error ?? 'invalid definition'}\n`,
+          );
+          continue;
+        }
+
+        // Baseline space is the direction-independent canonical hash, so a baseline
+        // written by `mcp sync` (target serialization) stays comparable here.
+        const canonicalHash = computeCanonicalMcpHash(parsed.canonical);
+        const sourceSize = computeMcpSerializedSize(normalizedDef.def);
+        const configStat = await fs.stat(mcpSpec.configPath).catch(() => null);
+        const sourceMeta: SyncItemMetadata = { sizeBytes: sourceSize, changedAtMs: configStat?.mtimeMs ?? Date.now() };
+        const centralDef = await readCentralMcpServer(name);
+        let status: CollectStatus;
+        let centralMeta: SyncItemMetadata | null = null;
+
+        const contextId = await makeBoundContextId({
+          target: adapter.id,
+          scope,
+          projectRoot: scope === 'local' ? projectRoot : undefined,
+          destination: mcpSpec.configPath,
+          bindingVersion: legacy ? 1 : 2,
+        });
+        const baselineHash = syncState.contexts[contextId]?.mcp?.[name]?.hash;
+
+        if (!centralDef) {
+          status = 'new';
+        } else {
+          const parsedCentral = parseMcpToCanonical(centralDef);
+          const normalizedCentral = normalizeCentralMcpDef(centralDef);
+          if (!parsedCentral.canonical || !normalizedCentral.def) {
+            status = 'conflict';
+          } else {
+            const centralSize = computeMcpSerializedSize(normalizedCentral.def);
+            const centralPath = getCentralMcpPath(name);
+            const centralStat = await fs.stat(centralPath).catch(() => null);
+            centralMeta = { sizeBytes: centralSize, changedAtMs: centralStat?.mtimeMs ?? Date.now() };
+            const canonicalCentralHash = computeCanonicalMcpHash(parsedCentral.canonical);
+            status = classifySyncStatus({
+              destExists: true,
+              srcHash: canonicalHash,
+              destHash: canonicalCentralHash,
+              baselineHash,
+            });
+          }
+        }
+
+        allEntries.push({
+          name,
+          def: normalizedDef.def,
+          hash: canonicalHash,
+          adapter,
+          scope,
+          projectRoot,
+          configPath: mcpSpec.configPath,
+          sourceFormat: mcpSpec.format,
+          serversKey: mcpSpec.serversKey,
+          legacy,
+          status,
+          sourceMeta,
+          centralMeta,
+        });
+      }
     }
   }
 
   if (allEntries.length === 0) {
     process.stdout.write('No MCP servers found in target configs.\n');
-    return 0;
+    return incompatibleCount > 0 ? 1 : 0;
   }
 
   // 去重：同名服务器默认保留第一个（来自最先选择的 adapter），不同 hash 计为 source 冲突
@@ -249,7 +272,7 @@ export async function cmdMcpCollect(positionals: string[], flags: ParsedFlags, c
   let conflictMode: 'ask' | 'overwrite' | 'skip' = force ? 'overwrite' : 'ask';
 
   for (const entry of selectedEntries) {
-    const { name, def, hash, adapter, scope, projectRoot, status } = entry;
+    const { name, def, hash, adapter, scope, projectRoot, configPath, sourceFormat, serversKey, legacy, status } = entry;
 
     if (status === 'same') {
       process.stdout.write(`Up-to-date: ${name}\n`);
@@ -289,7 +312,7 @@ export async function cmdMcpCollect(positionals: string[], flags: ParsedFlags, c
     }
 
     if (dryRun) {
-      process.stdout.write(`[dry-run] collect ${name} from ${getColoredLabel(adapter)}\n`);
+      process.stdout.write(`[dry-run] collect ${name} from ${getColoredLabel(adapter)} (${configPath})${legacy ? ' [legacy]' : ''}\n`);
       continue;
     }
 
@@ -302,14 +325,16 @@ export async function cmdMcpCollect(positionals: string[], flags: ParsedFlags, c
       name,
       addedAt: registry.mcp[name]?.addedAt ?? now,
       updatedAt: now,
-      source: { type: 'collected', from: { target: adapter.id, scope } },
+      source: { type: 'collected', from: { target: adapter.id, scope, configPath, format: sourceFormat, serversKey, schema: legacy ? 'legacy' : 'native' } },
     };
 
     // 更新 sync-state
-    const contextId = makeContextId({
+    const contextId = await makeBoundContextId({
       target: adapter.id,
       scope,
       projectRoot: scope === 'local' ? projectRoot : undefined,
+      destination: configPath,
+      bindingVersion: legacy ? 1 : 2,
     });
     const context = syncState.contexts[contextId] ?? { skills: {} };
     if (!context.mcp) context.mcp = {};
@@ -330,5 +355,5 @@ export async function cmdMcpCollect(positionals: string[], flags: ParsedFlags, c
   if (summaryParts.length > 0)
     process.stdout.write(`\n${ANSI.dim}MCP transform:${ANSI.reset} ${summaryParts.join(', ')}\n`);
 
-  return 0;
+  return incompatibleCount > 0 ? 1 : 0;
 }

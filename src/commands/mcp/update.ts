@@ -9,6 +9,7 @@ import { loadRegistry, saveRegistry } from '../../core/registry.js';
 import { getAdapters } from '../../targets/adapters.js';
 import { resolveTargetContext } from '../../util/scope.js';
 import { readMcpServers } from '../../util/mcp-config-io.js';
+import { normalizeCentralMcpDef } from '../../util/mcp-transform.js';
 import { promptMultiSelect } from '../../util/prompt.js';
 import { ANSI } from '../../util/ansi.js';
 import type { ParsedFlags } from '../../util/options.js';
@@ -82,7 +83,13 @@ export async function cmdMcpUpdate(positionals: string[], flags: ParsedFlags, ct
       currentCwd: ctx.cwd,
     });
 
-    const mcpSpec = adapter.resolveMcpConfig({ scope, projectRoot, homeDir });
+    const origin = record.source.from;
+    const currentSpec = adapter.resolveMcpConfig({ scope, projectRoot, homeDir });
+    const mcpSpec = origin.configPath ? {
+      configPath: origin.configPath,
+      format: origin.format ?? currentSpec?.format ?? 'json',
+      serversKey: origin.serversKey ?? currentSpec?.serversKey ?? 'mcpServers',
+    } : currentSpec;
     if (!mcpSpec) {
       process.stderr.write(`${name}: cannot resolve MCP config for ${adapterId} (${scope})\n`);
       skipped++;
@@ -90,12 +97,19 @@ export async function cmdMcpUpdate(positionals: string[], flags: ParsedFlags, ct
     }
 
     const servers = await readMcpServers(mcpSpec);
-    const freshDef = servers[name];
-    if (!freshDef) {
+    const nativeDef = servers[name];
+    if (!nativeDef) {
       process.stdout.write(`${ANSI.yellow}${name}: no longer exists in ${adapterId} (${scope})${ANSI.reset}\n`);
       skipped++;
       continue;
     }
+    const fresh = normalizeCentralMcpDef(nativeDef, origin.schema === 'legacy' ? undefined : adapter.id);
+    if (!fresh.def) {
+      process.stderr.write(`${name}: ${fresh.error ?? 'invalid native MCP definition'}\n`);
+      skipped++;
+      continue;
+    }
+    const freshDef = fresh.def;
 
     // 比较 hash
     const currentDef = await readCentralMcpServer(name);

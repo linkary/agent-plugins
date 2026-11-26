@@ -286,8 +286,9 @@ export async function scanFilesystemAgents(agentsDir: string): Promise<Filesyste
   const dedup = new Map<string, FilesystemAgentEntry>();
   for (const dirent of entries) {
     if (dirent.name.startsWith('.')) continue;
-    if (dirent.isDirectory()) {
-      const entryPath = path.join(agentsDir, dirent.name);
+    const entryPath = path.join(agentsDir, dirent.name);
+    const linkedEntry = dirent.isSymbolicLink() ? await classifyFilesystemAgentPath(entryPath) : null;
+    if (dirent.isDirectory() || linkedEntry?.form === 'directory') {
       dedup.set(dirent.name, {
         name: dirent.name,
         path: entryPath,
@@ -296,13 +297,13 @@ export async function scanFilesystemAgents(agentsDir: string): Promise<Filesyste
       });
       continue;
     }
-    if (!dirent.isFile() || (!dirent.name.endsWith('.md') && !dirent.name.endsWith('.toml'))) continue;
+    if ((!dirent.isFile() && linkedEntry?.form !== 'file') || (!dirent.name.endsWith('.md') && !dirent.name.endsWith('.toml'))) continue;
     const ext = path.extname(dirent.name);
     const name = dirent.name.slice(0, -ext.length);
     if (dedup.has(name)) continue;
     dedup.set(name, {
       name,
-      path: path.join(agentsDir, dirent.name),
+      path: entryPath,
       storage: ext === '.toml' ? 'codex-toml' : 'legacy-file',
       form: 'file',
     });

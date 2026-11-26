@@ -11,6 +11,7 @@ import {
   getAdapters,
   type TargetAdapter,
   type Scope,
+  isQoderFamily,
 } from '../../targets/adapters.js';
 import { resolveTargetContext } from '../../util/scope.js';
 import { scanRuleFiles } from '../../util/rule-utils.js';
@@ -44,7 +45,7 @@ export async function gatherTargetRules(params: {
     const { scope, projectRoot, homeDir } = await resolveTargetContext({
       scopeFlag,
       cwdFlag,
-      defaultScope: targetConfig?.defaultScope,
+      defaultScope: !scopeFlag && isQoderFamily(adapter.id) ? 'local' : targetConfig?.defaultScope,
       currentCwd,
     });
 
@@ -94,7 +95,7 @@ export async function findSyncedRuleCopies(params: {
   for (const adapter of adapters) {
     const targetConfig = config.targets[adapter.id];
     const { scope, projectRoot } = await resolveTargetContext({
-      defaultScope: targetConfig?.defaultScope ?? 'global',
+      defaultScope: isQoderFamily(adapter.id) ? 'local' : targetConfig?.defaultScope ?? 'global',
       currentCwd,
     });
 

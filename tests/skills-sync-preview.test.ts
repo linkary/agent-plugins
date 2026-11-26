@@ -20,6 +20,7 @@ mock.module('../src/util/prompt.js', () => ({
   promptConfirm: async () => {
     throw new Error('promptConfirm should not be called in this test');
   },
+  promptReviewConfirm: async () => false,
   promptChoice: async () => 's',
 }));
 
@@ -95,7 +96,7 @@ describe('skills sync preview labels', () => {
     await writeSkill(path.join(tmpApgHome, 'skills', 'reviewer'), 'new-source', srcTime);
     await writeSkill(path.join(tmpProjectRoot, '.cursor', 'skills', 'reviewer'), 'old', destTime);
 
-    const code = await cmdSkillsSync([], { target: 'cursor', scope: 'local', 'dry-run': true }, { cwd: tmpProjectRoot });
+    const code = await cmdSkillsSync([], { target: 'cursor', scope: 'local', native: true, 'dry-run': true }, { cwd: tmpProjectRoot });
     expect(code).toBe(0);
 
     const options = capturedPromptParams?.options as Array<{ label: string; detailLines?: string[]; value: string }>;
@@ -113,11 +114,11 @@ describe('skills sync preview labels', () => {
 
     await writeSkill(path.join(tmpApgHome, 'skills', 'reviewer'), 'new-source', srcTime);
     await writeSkill(path.join(tmpProjectRoot, '.cursor', 'skills', 'reviewer'), 'old', replaceTime);
-    await writeSkill(path.join(tmpProjectRoot, '.codex', 'skills', 'reviewer'), 'new-source', sameTime);
+    await writeSkill(path.join(tmpProjectRoot, '.agents', 'skills', 'reviewer'), 'new-source', sameTime);
 
     const code = await cmdSkillsSync(
       [],
-      { target: 'cursor,codex', scope: 'local', 'dry-run': true },
+      { target: 'cursor,codex', scope: 'local', native: true, 'dry-run': true },
       { cwd: tmpProjectRoot },
     );
     expect(code).toBe(0);
@@ -138,11 +139,11 @@ describe('skills sync preview labels', () => {
 
     await writeSkill(path.join(tmpApgHome, 'skills', 'reviewer'), 'new-source', srcTime);
     await writeSkill(path.join(tmpProjectRoot, '.cursor', 'skills', 'reviewer'), 'old', replaceTime);
-    await writeSkill(path.join(tmpProjectRoot, '.codex', 'skills', 'reviewer'), 'new-source', sameTime);
+    await writeSkill(path.join(tmpProjectRoot, '.agents', 'skills', 'reviewer'), 'new-source', sameTime);
 
     const code = await cmdSkillsSync(
       [],
-      { target: 'cursor,claude,codex', scope: 'local', 'dry-run': true },
+      { target: 'cursor,claude,codex', scope: 'local', native: true, 'dry-run': true },
       { cwd: tmpProjectRoot },
     );
     expect(code).toBe(0);

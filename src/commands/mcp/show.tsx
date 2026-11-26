@@ -17,6 +17,7 @@ import { FileViewer } from '../../ui/file-viewer.js';
 import type { McpServerDef } from '../../core/mcp-types.js';
 import type { ParsedFlags } from '../../util/options.js';
 import type { CliRunContext } from '../../runner/cli.js';
+import { normalizeCentralMcpDef } from '../../util/mcp-transform.js';
 
 // ─── MCP 定义摘要（用于侧面板描述） ────────────────────────────────────
 
@@ -56,6 +57,7 @@ export async function cmdMcpShow(_positionals: string[], flags: ParsedFlags, ctx
   const hasTargetFlag = Boolean(flags.target);
 
   let mcpEntries: SkillEntry[];
+  const targetDescriptions = new Map<string, string>();
 
   if (hasTargetFlag) {
     // 目标模式：浏览指定目标的 MCP 服务器
@@ -84,11 +86,11 @@ export async function cmdMcpShow(_positionals: string[], flags: ParsedFlags, ctx
       currentCwd: ctx.cwd,
     });
 
-    mcpEntries = targetServers.map((s) => ({
-      name: s.name,
-      // 目标模式没有中央存储的 .json 文件，用 adapterId 作为占位
-      path: `[${s.adapterLabel}] ${s.name}`,
-    }));
+    mcpEntries = targetServers.map((s) => {
+      const normalized = normalizeCentralMcpDef(s.def, s.adapterId);
+      targetDescriptions.set(s.name, normalized.def ? formatMcpDescription(normalized.def) : normalized.error ?? 'invalid definition');
+      return { name: s.name, path: `[${s.adapterLabel}] ${s.name}` };
+    });
   } else {
     // 中央模式：浏览中央仓库
     const servers = await listCentralMcpServers();
@@ -111,6 +113,7 @@ export async function cmdMcpShow(_positionals: string[], flags: ParsedFlags, ctx
       <ShowApp
         servers={mcpEntries}
         currentCwd={ctx.cwd}
+        readDescription={hasTargetFlag ? async (_filePath, name) => targetDescriptions.get(name) : readMcpDescription}
         onExit={() => {
           instance.unmount();
           resolve(0);
@@ -125,6 +128,7 @@ export async function cmdMcpShow(_positionals: string[], flags: ParsedFlags, ctx
 type ShowAppProps = {
   servers: SkillEntry[];
   currentCwd: string;
+  readDescription: (filePath: string, name: string) => Promise<string | undefined>;
   onExit: () => void;
 };
 
@@ -163,7 +167,7 @@ function ShowApp(props: ShowAppProps) {
       onSelect={handleSelect}
       onExit={onExit}
       listLabel="MCP Servers"
-      readDescription={readMcpDescription}
+      readDescription={props.readDescription}
       findSynced={async ({ skillNames, config, currentCwd: cwd }) => {
         const copies = await findSyncedMcpCopies({ serverNames: skillNames, config, currentCwd: cwd });
         return copies.map((c) => ({ adapterId: c.adapterId, adapterLabel: c.adapterLabel, scope: c.scope }));

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { ensureDir, pathExists } from '../util/fs-utils.js';
+import { ensureDir, writeJsonFileAtomic } from '../util/fs-utils.js';
 import { getCentralRulesDir } from '../util/apg-paths.js';
 import { scanRuleFiles, normalizeRulePath } from '../util/rule-utils.js';
 import { toRuleItem, dedupeAndSortItems, type RuleItem } from '../util/global-rules-store.js';
@@ -24,56 +24,51 @@ export function getCentralGlobalRulesPath(): string {
 }
 
 /**
- * 从旧 _global.md 迁移到 _global.json。
- * 每行 → 一个 RuleItem。迁移后删除 .md 文件。
+ * 只读旧 _global.md，每行 → 一个 RuleItem。
+ * 写入命令可创建 JSON；读取和 dry-run 不修改或删除旧文件。
  */
-async function migrateFromMd(): Promise<RuleItem[]> {
+async function readLegacyGlobalItems(): Promise<RuleItem[]> {
   const mdPath = getCentralGlobalRulesMdPath();
-  if (!(await pathExists(mdPath))) return [];
-  const content = await fs.readFile(mdPath, 'utf-8');
+  let content: string;
+  try {
+    content = await fs.readFile(mdPath, 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
+  }
   const items: RuleItem[] = [];
   for (const line of content.split('\n')) {
     const trimmed = line.trim();
     if (trimmed) items.push(toRuleItem(trimmed));
   }
-  const sorted = dedupeAndSortItems(items);
-
-  // 写入新格式并删除旧文件
-  const jsonPath = getCentralGlobalRulesJsonPath();
-  await ensureDir(path.dirname(jsonPath));
-  await fs.writeFile(jsonPath, JSON.stringify(sorted, null, 2) + '\n', 'utf-8');
-  await fs.rm(mdPath, { force: true });
-
-  return sorted;
+  return dedupeAndSortItems(items);
 }
 
-/** 读取中心全局规则 (sorted, deduped). 自动迁移旧 .md 格式。 */
+/** 读取中心全局规则；格式错误必须报错，不能被后续收集覆盖为空。 */
 export async function readCentralGlobalRuleItems(): Promise<RuleItem[]> {
   const jsonPath = getCentralGlobalRulesJsonPath();
-  if (await pathExists(jsonPath)) {
-    try {
-      const raw = await fs.readFile(jsonPath, 'utf-8');
-      const parsed = JSON.parse(raw) as unknown;
-      if (!Array.isArray(parsed)) return [];
-      return parsed
-        .filter((item: unknown): item is { content: string; hash: string } =>
-          typeof item === 'object' && item !== null && 'content' in item && 'hash' in item,
-        )
-        .map((item) => ({ content: String(item.content), hash: String(item.hash) }));
-    } catch {
-      return [];
-    }
+  let raw: string;
+  try {
+    raw = await fs.readFile(jsonPath, 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return await readLegacyGlobalItems();
+    throw err;
   }
-  // 尝试从旧格式迁移
-  return await migrateFromMd();
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch {
+    throw new Error(`Invalid central rules JSON: ${jsonPath}`);
+  }
+  if (!Array.isArray(parsed) || parsed.some((item) =>
+    typeof item !== 'object' || item === null || typeof item.content !== 'string' || typeof item.hash !== 'string',
+  )) throw new Error(`Invalid central rules schema: ${jsonPath}`);
+  return dedupeAndSortItems(parsed.map((item) => toRuleItem(item.content)));
 }
 
 /** 写入中心全局规则文件 (sort by hash). */
 export async function writeCentralGlobalRuleItems(items: RuleItem[]): Promise<void> {
   const jsonPath = getCentralGlobalRulesJsonPath();
-  await ensureDir(path.dirname(jsonPath));
   const sorted = dedupeAndSortItems(items);
-  await fs.writeFile(jsonPath, JSON.stringify(sorted, null, 2) + '\n', 'utf-8');
+  await writeJsonFileAtomic(jsonPath, sorted);
 }
 
 // ---------------------------------------------------------------------------
@@ -89,16 +84,15 @@ export function getCentralRulePath(relativePath: string): string {
 }
 
 export async function listCentralRules(): Promise<string[]> {
-  await ensureCentralRuleStore();
   return await scanRuleFiles(getCentralRulesDir());
 }
 
 export async function readCentralRule(relativePath: string): Promise<string | null> {
   const fullPath = getCentralRulePath(relativePath);
-  if (!(await pathExists(fullPath))) return null;
   try {
     return await fs.readFile(fullPath, 'utf-8');
-  } catch {
-    return null;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
   }
 }

@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { getCentralMcpDir } from '../util/apg-paths.js';
-import { ensureDir, pathExists, readJsonFile, writeJsonFileAtomic } from '../util/fs-utils.js';
+import { ensureDir, pathExists, writeJsonFileAtomic } from '../util/fs-utils.js';
 import type { McpServerDef } from './mcp-types.js';
 
 /** 确保中央 MCP 目录存在 */
@@ -21,7 +21,6 @@ export function getCentralMcpPath(name: string): string {
 
 /** 列出中央存储中所有 MCP 服务器名称 */
 export async function listCentralMcpServers(): Promise<string[]> {
-  await ensureCentralMcpStore();
   const dir = getCentralMcpDir();
   try {
     const entries = await fs.readdir(dir, { withFileTypes: true });
@@ -38,16 +37,25 @@ export async function listCentralMcpServers(): Promise<string[]> {
 /** 读取指定 MCP 服务器定义 */
 export async function readCentralMcpServer(name: string): Promise<McpServerDef | null> {
   const filePath = getCentralMcpPath(name);
-  if (!(await pathExists(filePath))) return null;
+  let raw: string;
   try {
-    return await readJsonFile<McpServerDef>(filePath);
-  } catch {
-    return null;
+    raw = await fs.readFile(filePath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new Error(`Cannot read central MCP definition ${filePath}`, { cause: error });
+  }
+  try {
+    const def: unknown = JSON.parse(raw);
+    if (!def || typeof def !== 'object' || Array.isArray(def)) throw new Error('definition must be an object');
+    return def as McpServerDef;
+  } catch (error) {
+    throw new Error(`Invalid central MCP definition ${filePath}`, { cause: error });
   }
 }
 
 /** 写入 MCP 服务器定义到中央存储 */
 export async function writeCentralMcpServer(name: string, def: McpServerDef): Promise<void> {
+  await readCentralMcpServer(name);
   await ensureCentralMcpStore();
   await writeJsonFileAtomic(getCentralMcpPath(name), def);
 }

@@ -17,7 +17,7 @@ import { selectTargetAdapters } from '../../targets/select-targets.js';
 import { getCentralAgentsDir } from '../../util/apg-paths.js';
 import { ANSI } from '../../util/ansi.js';
 import { resolveTargetContext } from '../../util/scope.js';
-import { loadSyncState, makeContextId, saveSyncState } from '../../core/sync-state.js';
+import { loadSyncState, makeBoundContextId, saveSyncState } from '../../core/sync-state.js';
 import { loadConfig } from '../../core/config.js';
 import { computeItemHash, computeItemStats, removeItem } from '../../util/item-utils.js';
 import { formatTargetReviewLine, formatTargetScopeLabel } from '../../util/review-display.js';
@@ -178,10 +178,11 @@ export async function cmdAgentsSync(positionals: string[], flags: ParsedFlags, c
         : 'different';
       if (comparison === 'same') return { ...entry, status: 'same' as const };
 
-      const contextId = makeContextId({
+      const contextId = await makeBoundContextId({
         target: entry.adapter.id,
         scope: entry.scope,
         projectRoot: entry.scope === 'local' ? entry.projectRoot : undefined,
+        destination: existingPath,
       });
       const lastSync = syncState.contexts[contextId]?.agents?.[entry.name];
       const [sourceHash, currentTargetHash] = await Promise.all([
@@ -292,16 +293,20 @@ export async function cmdAgentsSync(positionals: string[], flags: ParsedFlags, c
       continue;
     }
 
-    const contextId = makeContextId({
-      target: adapter.id,
-      scope,
-      projectRoot: scope === 'local' ? projectRoot : undefined,
-    });
-    const context =
-      syncState.contexts[contextId] ??
-      ({ skills: {}, agents: {} as Record<string, { hash: string; syncedAt: string }> } as const);
-    context.agents ??= {};
-    syncState.contexts[contextId] = context;
+    const getBoundContext = async (destination: string) => {
+      const contextId = await makeBoundContextId({
+        target: adapter.id,
+        scope,
+        projectRoot: scope === 'local' ? projectRoot : undefined,
+        destination,
+      });
+      const context =
+        syncState.contexts[contextId] ??
+        ({ skills: {}, agents: {} as Record<string, { hash: string; syncedAt: string }> } as const);
+      context.agents ??= {};
+      syncState.contexts[contextId] = context;
+      return context;
+    };
 
     const existingPath = await resolveExistingPath(destPath, altDestPaths);
     if (!existingPath) {
@@ -309,17 +314,19 @@ export async function cmdAgentsSync(positionals: string[], flags: ParsedFlags, c
         process.stdout.write(`[dry-run] write ${name} -> ${destPath}\n`);
         continue;
       }
-      await writeAgentToTarget({
+      const written = await writeAgentToTarget({
         adapter,
         spec: sourceRead.spec,
         sourceEntry,
         targetDir: destAgentsDir,
       });
+      const context = await getBoundContext(written.destPath);
       context.agents[name] = { hash: sourceHash, syncedAt: new Date().toISOString() };
       process.stdout.write(`Synced: ${name} -> ${getColoredLabel(adapter)}\n`);
       continue;
     }
 
+    const context = await getBoundContext(existingPath);
     const existingEntry = await classifyFilesystemAgentPath(existingPath, name);
     const existingHash = existingEntry ? await computeAgentHashForTarget(existingEntry, adapter) : null;
     if (existingHash === sourceHash) {
@@ -352,13 +359,14 @@ export async function cmdAgentsSync(positionals: string[], flags: ParsedFlags, c
       await removeItem(existingPath);
     }
 
-    await writeAgentToTarget({
+    const written = await writeAgentToTarget({
       adapter,
       spec: sourceRead.spec,
       sourceEntry,
       targetDir: destAgentsDir,
     });
-    context.agents[name] = { hash: sourceHash, syncedAt: new Date().toISOString() };
+    const writtenContext = await getBoundContext(written.destPath);
+    writtenContext.agents[name] = { hash: sourceHash, syncedAt: new Date().toISOString() };
     process.stdout.write(`Synced: ${name} -> ${getColoredLabel(adapter)}\n`);
   }
 

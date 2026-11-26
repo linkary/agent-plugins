@@ -2,6 +2,8 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import { getCentralAgentsDir } from '../util/apg-paths.js';
+import { assertArtifactName } from '../util/artifact-name.js';
+import { assertSafeSkillDestination, assertSafeSkillReplacement } from '../util/skill-transfer.js';
 import { copyDir } from '../util/copy-dir.js';
 import { ensureDir, pathExists, removeDirContents } from '../util/fs-utils.js';
 import type { AgentEntry, AgentReadResult, AgentSpec } from './agent-types.js';
@@ -226,6 +228,7 @@ export async function ensureCentralAgentStore(): Promise<void> {
 }
 
 export function getCentralAgentPath(agentName: string): string {
+  assertArtifactName(agentName, 'agent');
   return path.join(getCentralAgentsDir(), agentName);
 }
 
@@ -323,8 +326,13 @@ export async function writeCentralAgentSpec(
   spec: AgentSpec,
   options?: { sourceDir?: string; sourceFile?: string },
 ): Promise<string> {
-  await ensureCentralAgentStore();
   const destDir = getCentralAgentPath(spec.name);
+  await assertSafeSkillDestination(destDir, [getCentralAgentsDir()], 'agents');
+  const sourcePath = options?.sourceDir ?? options?.sourceFile;
+  if (sourcePath) {
+    await assertSafeSkillReplacement(sourcePath, destDir, [getCentralAgentsDir()], 'agents');
+  }
+  await ensureCentralAgentStore();
   await ensureDir(destDir);
   await removeDirContents(destDir);
 

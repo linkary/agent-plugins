@@ -16,6 +16,9 @@ export const qodercliAdapter: TargetAdapter = {
   ...dotDir('.qoder'),
   resolveRulesDir: dotRulesLocalOnly('.qoder'),
   resolveMcpConfig: jsonMcp(({ scope, projectRoot, homeDir }) =>
-    scope === 'global' ? path.join(homeDir, '.qoder', 'settings.json') : path.join(projectRoot, '.qoder', 'settings.json'),
+    scope === 'global' ? path.join(homeDir, '.qoder', 'settings.json') : path.join(projectRoot, '.mcp.json'),
   ),
+  resolveLegacyMcpConfigs: ({ scope, projectRoot }) => scope === 'local' ? [{
+    configPath: path.join(projectRoot, '.qoder', 'settings.json'), format: 'json', serversKey: 'mcpServers',
+  }] : [],
 };

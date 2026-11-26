@@ -45,6 +45,7 @@ describe('gatherTargetSkills', () => {
       config,
       scopeFlag: 'local',
       currentCwd: env.projectRoot,
+      native: true,
     });
 
     const skillNames = skills.map((s) => s.name);
@@ -87,6 +88,7 @@ describe('findSyncedCopies', () => {
       skillNames: ['skill-a'],
       config,
       currentCwd: env.projectRoot,
+      native: true,
     });
 
     // 至少 cursor 适配器应找到 skill-a（local scope）

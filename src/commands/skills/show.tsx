@@ -6,6 +6,7 @@ import { listCentralSkills, getCentralSkillPath } from '../../core/skill-store.j
 import { getAdapters } from '../../targets/adapters.js';
 import { selectTargetAdapters } from '../../targets/select-targets.js';
 import { gatherTargetSkills } from './manage-utils.js';
+import { resolveSkillLocationSelection, resolveSkillSurface } from './path-utils.js';
 import { SkillBrowser, type SkillEntry } from '../../ui/skill-browser.js';
 import { FileBrowser } from '../../ui/file-browser.js';
 import type { ParsedFlags } from '../../util/options.js';
@@ -14,6 +15,20 @@ import type { CliRunContext } from '../../runner/cli.js';
 // ─── Entry point ────────────────────────────────────────────────────────
 
 export async function cmdSkillsShow(_positionals: string[], flags: ParsedFlags, ctx: CliRunContext) {
+  let selection: ReturnType<typeof resolveSkillLocationSelection>;
+  let surface: ReturnType<typeof resolveSkillSurface>;
+  try {
+    selection = resolveSkillLocationSelection(flags);
+    surface = resolveSkillSurface(flags);
+    if (selection === 'legacy') throw new Error('Legacy skills directories are import sources only. Use collect --legacy or migrate.');
+  } catch (error) {
+    process.stderr.write((error as Error).message + '\n');
+    return 1;
+  }
+  if (selection !== 'auto' && !flags.target) {
+    process.stderr.write('--shared / --native requires --target for show, for example --target agents.\n');
+    return 1;
+  }
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     process.stderr.write('show requires an interactive terminal (TTY).\n');
     return 1;
@@ -37,13 +52,21 @@ export async function cmdSkillsShow(_positionals: string[], flags: ParsedFlags, 
     });
     if (selectedAdapters.length === 0) return 1;
 
-    const targetSkills = await gatherTargetSkills({
-      adapters: selectedAdapters,
-      config,
-      scopeFlag: typeof flags.scope === 'string' ? flags.scope : undefined,
-      cwdFlag: typeof flags.cwd === 'string' ? flags.cwd : undefined,
-      currentCwd: ctx.cwd,
-    });
+    let targetSkills: Awaited<ReturnType<typeof gatherTargetSkills>>;
+    try {
+      targetSkills = await gatherTargetSkills({
+        adapters: selectedAdapters,
+        config,
+        scopeFlag: typeof flags.scope === 'string' ? flags.scope : undefined,
+        cwdFlag: typeof flags.cwd === 'string' ? flags.cwd : undefined,
+        currentCwd: ctx.cwd,
+        surface,
+        selection,
+      });
+    } catch (error) {
+      process.stderr.write((error as Error).message + '\n');
+      return 1;
+    }
 
     skillEntries = targetSkills.map((s) => ({
       name: s.name,

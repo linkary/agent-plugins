@@ -1,11 +1,12 @@
 import path from 'node:path';
 import { loadConfig } from '../../core/config.js';
 import { loadRegistry, saveRegistry, normalizeRepoUrl, removeSkillFromRepo } from '../../core/registry.js';
-import { loadSyncState, makeContextId, saveSyncState } from '../../core/sync-state.js';
+import { loadSyncState, clearSyncItemForContext, saveSyncState } from '../../core/sync-state.js';
+import { resolveSkillLocationSelection, resolveSkillSurface, resolveSkillTargetLocations } from './path-utils.js';
 import { listCentralSkills, getCentralSkillPath } from '../../core/skill-store.js';
 import { ensureDir, pathExists, removeDir } from '../../util/fs-utils.js';
+import { assertArtifactName } from '../../util/artifact-name.js';
 import { getAdapters, getColoredLabel, resolveAdapter } from '../../targets/adapters.js';
-import { resolveTargetContext } from '../../util/scope.js';
 import { promptMultiSelect, promptReviewConfirm, promptSelect } from '../../util/prompt.js';
 import { isProbablyGitUrl, isGitHubShorthand } from '../../util/git-utils.js';
 import { ANSI } from '../../util/ansi.js';
@@ -23,6 +24,22 @@ const CENTRAL_VALUE = '__central__';
 // ─── Entry point ────────────────────────────────────────────────────────
 
 export async function cmdSkillsRemove(positionals: string[], flags: ParsedFlags, ctx: CliRunContext) {
+  try {
+    const selection = resolveSkillLocationSelection(flags);
+    resolveSkillSurface(flags);
+    if (selection === 'legacy') throw new Error('Legacy skills directories are import sources only. Use collect --legacy or migrate.');
+    if (selection !== 'auto' && !flags.target) {
+      process.stderr.write('--shared / --native requires --target for rm, for example --target agents.\n');
+      return 1;
+    }
+    return await removeSkills(positionals, flags, ctx);
+  } catch (error) {
+    process.stderr.write((error as Error).message + '\n');
+    return 1;
+  }
+}
+
+async function removeSkills(positionals: string[], flags: ParsedFlags, ctx: CliRunContext): Promise<number> {
   const args = positionals;
   const dryRun = flags['dry-run'] === true;
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
@@ -69,6 +86,7 @@ export async function cmdSkillsRemove(positionals: string[], flags: ParsedFlags,
   }
 
   // 从目标工具中移除
+  for (const name of args) assertArtifactName(name, 'skill');
   if (targetFlag) {
     return await removeFromTargetDirect(args, targetFlag, flags, ctx, dryRun);
   }
@@ -131,9 +149,34 @@ async function interactiveRemove(flags: ParsedFlags, ctx: CliRunContext): Promis
   const hasCentral = selectedTargets.includes(CENTRAL_VALUE);
   const toolTargetIds = selectedTargets.filter((t) => t !== CENTRAL_VALUE);
 
+  // Validate selected targets (and potential cascade contexts) before central deletion.
+  const config = await loadConfig();
+  await resolveSkillTargetLocations({
+    adapters: hasCentral ? getAdapters() : adapters.filter((adapter) => toolTargetIds.includes(adapter.id)),
+    config,
+    scopeFlag: hasCentral ? undefined : typeof flags.scope === 'string' ? flags.scope : undefined,
+    cwdFlag: typeof flags.cwd === 'string' ? flags.cwd : undefined,
+    currentCwd: ctx.cwd,
+    surface: resolveSkillSurface(flags),
+    selection: resolveSkillLocationSelection(flags),
+    operation: 'rm',
+  });
+  if (hasCentral && toolTargetIds.length > 0) {
+    await resolveSkillTargetLocations({
+      adapters: adapters.filter((adapter) => toolTargetIds.includes(adapter.id)),
+      config,
+      scopeFlag: typeof flags.scope === 'string' ? flags.scope : undefined,
+      cwdFlag: typeof flags.cwd === 'string' ? flags.cwd : undefined,
+      currentCwd: ctx.cwd,
+      surface: resolveSkillSurface(flags),
+      selection: resolveSkillLocationSelection(flags),
+      operation: 'rm',
+    });
+  }
+
   // Phase A: 处理 Central（如果被选中）
   if (hasCentral) {
-    await interactiveRemoveCentral(ctx, toolTargetIds);
+    await interactiveRemoveCentral(ctx, toolTargetIds, flags);
   }
 
   // Phase B: 处理工具目标（如果被选中）
@@ -146,7 +189,7 @@ async function interactiveRemove(flags: ParsedFlags, ctx: CliRunContext): Promis
 
 // ─── Phase A: 交互式中央删除（含级联提示）─────────────────────────────────
 
-async function interactiveRemoveCentral(ctx: CliRunContext, pendingToolTargets: string[]): Promise<void> {
+async function interactiveRemoveCentral(ctx: CliRunContext, pendingToolTargets: string[], flags: ParsedFlags): Promise<void> {
   const skills = await listCentralSkills();
   if (skills.length === 0) {
     process.stdout.write('(no central skills installed)\n');
@@ -166,6 +209,10 @@ async function interactiveRemoveCentral(ctx: CliRunContext, pendingToolTargets: 
     default: false,
   });
   if (!confirmed) return;
+  if (flags['dry-run'] === true) {
+    for (const name of selected) process.stdout.write(`[dry-run] rm ${name} (${getCentralSkillPath(name)})\n`);
+    return;
+  }
 
   // 执行中央删除
   const registry = await loadRegistry();
@@ -181,7 +228,7 @@ async function interactiveRemoveCentral(ctx: CliRunContext, pendingToolTargets: 
 
   // 级联删除提示：扫描所有目标中的同步副本
   // 排除用户即将在 Phase B 中手动处理的目标
-  await promptCascadeDelete(selected, ctx, pendingToolTargets);
+  await promptCascadeDelete(selected, ctx, pendingToolTargets, flags);
 }
 
 /**
@@ -193,16 +240,19 @@ async function promptCascadeDelete(
   skillNames: string[],
   ctx: CliRunContext,
   excludeTargets: string[],
+  flags: ParsedFlags,
 ): Promise<void> {
   const config = await loadConfig();
   const allCopies = await findSyncedCopies({
     skillNames,
     config,
     currentCwd: ctx.cwd,
+    surface: resolveSkillSurface(flags),
+    selection: resolveSkillLocationSelection(flags),
   });
 
   // 排除用户在同一次 rm 中已选择的工具目标（他们会在 Phase B 自行处理）
-  const copies = allCopies.filter((c) => !excludeTargets.includes(c.adapterId));
+  const copies = allCopies.filter((c) => !(c.bindings ?? [c]).some((binding) => excludeTargets.includes(binding.adapterId)));
 
   if (copies.length === 0) return;
 
@@ -246,13 +296,7 @@ async function promptCascadeDelete(
     if (!(await pathExists(c.path))) continue;
     await removeDir(c.path);
 
-    const contextId = makeContextId({
-      target: c.adapterId,
-      scope: c.scope,
-      projectRoot: c.projectRoot,
-    });
-    const context = syncState.contexts[contextId];
-    if (context?.skills) delete context.skills[c.skillName];
+    for (const binding of c.bindings ?? [c]) clearSyncItemForContext(syncState, { target: binding.adapterId, scope: binding.scope, projectRoot: binding.projectRoot, resource: 'skills', name: c.skillName });
 
     process.stdout.write(`Removed: ${c.skillName} (${c.adapterLabel})\n`);
   }
@@ -276,6 +320,9 @@ async function interactiveRemoveFromTools(
     scopeFlag: typeof flags.scope === 'string' ? flags.scope : undefined,
     cwdFlag: typeof flags.cwd === 'string' ? flags.cwd : undefined,
     currentCwd: ctx.cwd,
+    surface: resolveSkillSurface(flags),
+    selection: resolveSkillLocationSelection(flags),
+    operation: 'rm',
   });
 
   if (allSkills.length === 0) {
@@ -310,18 +357,17 @@ async function interactiveRemoveFromTools(
   });
   if (!confirmed) return;
 
+  if (flags['dry-run'] === true) {
+    for (const skill of selectedSkills) process.stdout.write(`[dry-run] rm ${skill.name} (${skill.path})\n`);
+    return;
+  }
+
   const syncState = await loadSyncState();
   for (const skill of selectedSkills) {
     if (!(await pathExists(skill.path))) continue;
     await removeDir(skill.path);
 
-    const contextId = makeContextId({
-      target: skill.adapterId,
-      scope: skill.scope,
-      projectRoot: skill.projectRoot,
-    });
-    const context = syncState.contexts[contextId];
-    if (context?.skills) delete context.skills[skill.name];
+    for (const binding of skill.bindings ?? [skill]) clearSyncItemForContext(syncState, { target: binding.adapterId, scope: binding.scope, projectRoot: binding.projectRoot, resource: 'skills', name: skill.name });
 
     process.stdout.write(`Removed: ${skill.name} (${skill.adapterLabel})\n`);
   }
@@ -348,6 +394,9 @@ async function interactiveRemoveFromTarget(flags: ParsedFlags, ctx: CliRunContex
     scopeFlag: typeof flags.scope === 'string' ? flags.scope : undefined,
     cwdFlag: typeof flags.cwd === 'string' ? flags.cwd : undefined,
     currentCwd: ctx.cwd,
+    surface: resolveSkillSurface(flags),
+    selection: resolveSkillLocationSelection(flags),
+    operation: 'rm',
   });
 
   if (allSkills.length === 0) {
@@ -381,18 +430,17 @@ async function interactiveRemoveFromTarget(flags: ParsedFlags, ctx: CliRunContex
   });
   if (!confirmed) return 0;
 
+  if (flags['dry-run'] === true) {
+    for (const skill of selectedSkills) process.stdout.write(`[dry-run] rm ${skill.name} (${skill.path})\n`);
+    return 0;
+  }
+
   const syncState = await loadSyncState();
   for (const skill of selectedSkills) {
     if (!(await pathExists(skill.path))) continue;
     await removeDir(skill.path);
 
-    const contextId = makeContextId({
-      target: skill.adapterId,
-      scope: skill.scope,
-      projectRoot: skill.projectRoot,
-    });
-    const context = syncState.contexts[contextId];
-    if (context?.skills) delete context.skills[skill.name];
+    for (const binding of skill.bindings ?? [skill]) clearSyncItemForContext(syncState, { target: binding.adapterId, scope: binding.scope, projectRoot: binding.projectRoot, resource: 'skills', name: skill.name });
 
     process.stdout.write(`Removed: ${skill.name} (${skill.adapterLabel})\n`);
   }
@@ -494,26 +542,22 @@ async function removeFromTargetDirect(
   }
 
   const config = await loadConfig();
-  const targetConfig = config.targets[adapter.id];
-
-  const { scope, projectRoot, homeDir } = await resolveTargetContext({
+  const [location] = await resolveSkillTargetLocations({
+    adapters: [adapter],
+    config,
     scopeFlag: typeof flags.scope === 'string' ? flags.scope : undefined,
     cwdFlag: typeof flags.cwd === 'string' ? flags.cwd : undefined,
-    defaultScope: targetConfig?.defaultScope,
     currentCwd: ctx.cwd,
+    surface: resolveSkillSurface(flags),
+    selection: resolveSkillLocationSelection(flags),
+    operation: 'rm',
   });
-
-  const destSkillsDir = adapter.resolveSkillsDir({ scope, projectRoot, homeDir });
+  const { scope, projectRoot, roots } = location!;
+  const destSkillsDir = roots[0]!;
 
   if (!dryRun) await ensureDir(destSkillsDir);
 
   const syncState = await loadSyncState();
-  const contextId = makeContextId({
-    target: adapter.id,
-    scope,
-    projectRoot: scope === 'local' ? projectRoot : undefined,
-  });
-  const context = syncState.contexts[contextId];
 
   let removed = 0;
   for (const name of skills) {
@@ -528,7 +572,7 @@ async function removeFromTargetDirect(
       continue;
     }
     await removeDir(skillPath);
-    if (context?.skills) delete context.skills[name];
+    clearSyncItemForContext(syncState, { target: adapter.id, scope, projectRoot: scope === 'local' ? projectRoot : undefined, resource: 'skills', name });
     removed++;
     process.stdout.write(`Removed from ${getColoredLabel(adapter)} (${scope}): ${name}\n`);
   }

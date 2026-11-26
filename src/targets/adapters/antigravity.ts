@@ -14,10 +14,13 @@ export const antigravityAdapter: TargetAdapter = {
     winExe: ['Antigravity', 'Antigravity.exe'],
     cliBin: 'agy',
   }),
-  resolveSkillsDir: ({ scope, projectRoot, homeDir }) =>
+  resolveSkillsDir: ({ scope, projectRoot, homeDir, surface }) =>
     scope === 'global'
-      ? path.join(homeDir, '.gemini', 'antigravity', 'skills')
-      : path.join(projectRoot, '.agent', 'skills'),
+      ? path.join(homeDir, '.gemini', surface === 'cli' ? 'antigravity-cli' : 'config', 'skills')
+      : path.join(projectRoot, '.agents', 'skills'),
+  resolveLegacySkillsDirs: ({ scope, projectRoot, homeDir }) => [
+    scope === 'global' ? path.join(homeDir, '.gemini', 'antigravity', 'skills') : path.join(projectRoot, '.agent', 'skills'),
+  ],
   // Antigravity 不支持 agents 同步
   resolveAgentsDir: () => '',
   // Antigravity 的 commands 对应 workflows
@@ -25,16 +28,15 @@ export const antigravityAdapter: TargetAdapter = {
     scope === 'global'
       ? path.join(homeDir, '.gemini', 'antigravity', 'global_workflows')
       : path.join(projectRoot, '.agent', 'workflows'),
-  // Global rules 为单文件 (~/.gemini/GEMINI.md),不兼容目录模式;local rules 使用 .agent/rules/
-  resolveRulesDir: ({ scope, projectRoot }) =>
-    scope === 'global' ? '' : path.join(projectRoot, '.agent', 'rules'),
-  // Antigravity 仅支持 global 级别的 MCP 配置 (~/.gemini/antigravity/mcp_config.json)
-  resolveMcpConfig: ({ scope, homeDir }) =>
-    scope === 'global'
-      ? {
-          configPath: path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
-          format: 'json',
-          serversKey: 'mcpServers',
-        }
-      : null,
+  resolveRulesDir: ({ scope, projectRoot, homeDir }) =>
+    scope === 'global' ? path.join(homeDir, '.gemini', 'config', 'rules') : path.join(projectRoot, '.agents', 'rules'),
+  resolveMcpConfig: ({ scope, projectRoot, homeDir }) => ({
+    configPath: scope === 'global' ? path.join(homeDir, '.gemini', 'config', 'mcp_config.json') : path.join(projectRoot, '.agents', 'mcp_config.json'),
+    format: 'json',
+    serversKey: 'mcpServers',
+    target: 'antigravity',
+  }),
+  resolveLegacyMcpConfigs: ({ scope, homeDir }) => scope === 'global' ? [{
+    configPath: path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'), format: 'json', serversKey: 'mcpServers',
+  }] : [],
 };

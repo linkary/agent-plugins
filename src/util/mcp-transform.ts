@@ -31,6 +31,15 @@ const DEFAULT_CAPABILITY: McpCapability = {
   supportToolTimeout: true,
 };
 
+/** Fields whose values ap owns; other native server options stay in the target. */
+export function getManagedMcpKeys(target?: TargetId): string[] {
+  const common = ['type', 'command', 'args', 'url', 'env', 'headers', 'enabled', 'tool_timeout_sec'];
+  if (target === 'codex') return [...common, 'http_headers'];
+  if (target === 'antigravity') return [...common, 'serverUrl', 'httpUrl', 'disabled', 'timeoutSeconds'];
+  if (target === 'opencode') return [...common, 'environment', 'timeout'];
+  return common;
+}
+
 function getMcpCapability(target: TargetId): McpCapability {
   switch (target) {
     case 'cursor':
@@ -45,21 +54,23 @@ function getMcpCapability(target: TargetId): McpCapability {
     case 'codex':
       return {
         includeType: false,
-        supportedTransports: ['stdio', 'sse', 'http'],
+        supportedTransports: ['stdio', 'streamable-http'],
         supportEnv: true,
         supportHeaders: true,
-        supportEnabled: false,
-        supportToolTimeout: false,
+        supportEnabled: true,
+        supportToolTimeout: true,
       };
     case 'antigravity':
       return {
-        includeType: true,
-        supportedTransports: ['stdio', 'sse', 'http'],
+        includeType: false,
+        supportedTransports: ['stdio', 'streamable-http'],
         supportEnv: true,
         supportHeaders: true,
-        supportEnabled: false,
-        supportToolTimeout: false,
+        supportEnabled: true,
+        supportToolTimeout: true,
       };
+    case 'opencode':
+      return { ...DEFAULT_CAPABILITY, supportedTransports: ['stdio', 'streamable-http'] };
     default:
       return DEFAULT_CAPABILITY;
   }
@@ -74,39 +85,54 @@ function cleanStringMap(input: unknown): Record<string, string> | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-function inferTransport(def: McpServerDef): McpTransport | null {
-  if (def.type) return def.type;
+function inferTransport(def: McpServerDef, target?: TargetId): McpTransport | null {
+  if (target === 'opencode' && def.type === 'local') return 'stdio';
+  if (target === 'opencode' && def.type === 'remote') return 'streamable-http';
+  if (def.type) return ['stdio', 'sse', 'http', 'streamable-http', 'ws'].includes(def.type) ? def.type as McpTransport : null;
+  if (target === 'opencode' && Array.isArray(def.command) && typeof def.command[0] === 'string') return 'stdio';
   if (typeof def.command === 'string' && def.command.trim()) return 'stdio';
+  if (target === 'antigravity' && typeof def.serverUrl === 'string' && def.serverUrl.trim()) return 'streamable-http';
+  if (typeof def.url === 'string' && def.url.trim() && ['codex', 'antigravity', 'opencode'].includes(target ?? '')) return 'streamable-http';
   if (typeof def.url === 'string' && def.url.trim()) return 'sse';
   return null;
 }
 
-export function parseMcpToCanonical(def: McpServerDef): { canonical: CanonicalMcpDef | null; error?: string } {
-  const inferred = inferTransport(def);
+export function parseMcpToCanonical(def: McpServerDef, target?: TargetId): { canonical: CanonicalMcpDef | null; error?: string } {
+  if (!def || typeof def !== 'object' || Array.isArray(def)) return { canonical: null, error: 'MCP definition must be an object.' };
+  const inferred = inferTransport(def, target);
   if (!inferred) return { canonical: null, error: 'Cannot infer MCP transport from definition.' };
+  if (target && !getMcpCapability(target).supportedTransports.includes(inferred)) {
+    return { canonical: null, error: `${target} does not support "${inferred}" transport.` };
+  }
 
   const canonical: CanonicalMcpDef = { type: inferred };
   if (inferred === 'stdio') {
-    if (!def.command || !def.command.trim()) {
+    const command = target === 'opencode' && Array.isArray(def.command) ? def.command[0] : def.command;
+    if (typeof command !== 'string' || !command.trim()) {
       return { canonical: null, error: 'stdio transport requires non-empty command.' };
     }
-    canonical.command = def.command;
-    if (Array.isArray(def.args)) canonical.args = def.args.map((item) => String(item));
+    canonical.command = command;
+    if (target === 'opencode' && Array.isArray(def.command)) {
+      if (!def.command.every((item) => typeof item === 'string')) return { canonical: null, error: 'OpenCode command must be an array of strings.' };
+      if (def.command.length > 1) canonical.args = def.command.slice(1);
+    } else if (Array.isArray(def.args)) canonical.args = def.args.map((item) => String(item));
   } else {
-    if (!def.url || !def.url.trim()) {
+    const url = target === 'antigravity' ? def.serverUrl ?? def.url : def.url;
+    if (typeof url !== 'string' || !url.trim()) {
       return { canonical: null, error: `${inferred} transport requires non-empty url.` };
     }
-    canonical.url = def.url;
+    canonical.url = url;
   }
 
-  const env = cleanStringMap(def.env);
+  const env = cleanStringMap(target === 'opencode' ? def.environment ?? def.env : def.env);
   if (env) canonical.env = env;
-  const headers = cleanStringMap(def.headers);
+  const headers = cleanStringMap(target === 'codex' ? def.http_headers ?? def.headers : def.headers);
   if (headers) canonical.headers = headers;
-  if (typeof def.enabled === 'boolean') canonical.enabled = def.enabled;
-  if (typeof def.tool_timeout_sec === 'number' && Number.isFinite(def.tool_timeout_sec)) {
-    canonical.tool_timeout_sec = def.tool_timeout_sec;
-  }
+  if (target === 'antigravity' && typeof def.disabled === 'boolean') canonical.enabled = !def.disabled;
+  else if (typeof def.enabled === 'boolean') canonical.enabled = def.enabled;
+  const timeout = target === 'antigravity' ? def.timeoutSeconds ?? def.tool_timeout_sec
+    : target === 'opencode' && typeof def.timeout === 'number' ? def.timeout / 1000 : def.tool_timeout_sec;
+  if (typeof timeout === 'number' && Number.isFinite(timeout)) canonical.tool_timeout_sec = timeout;
   return { canonical };
 }
 
@@ -127,7 +153,8 @@ export function serializeCanonicalMcpForTarget(
   }
 
   const out: McpServerDef = {};
-  if (capability.includeType) out.type = canonical.type;
+  if (target === 'opencode') out.type = canonical.type === 'stdio' ? 'local' : 'remote';
+  else if (capability.includeType) out.type = canonical.type;
 
   if (canonical.type === 'stdio') {
     if (!canonical.command || !canonical.command.trim()) {
@@ -138,8 +165,11 @@ export function serializeCanonicalMcpForTarget(
         lossyReasons,
       };
     }
-    out.command = canonical.command;
-    if (canonical.args?.length) out.args = [...canonical.args];
+    if (target === 'opencode') out.command = [canonical.command, ...(canonical.args ?? [])];
+    else {
+      out.command = canonical.command;
+      if (canonical.args?.length) out.args = [...canonical.args];
+    }
   } else {
     if (!canonical.url || !canonical.url.trim()) {
       return {
@@ -149,34 +179,48 @@ export function serializeCanonicalMcpForTarget(
         lossyReasons,
       };
     }
-    out.url = canonical.url;
+    if (target === 'antigravity') out.serverUrl = canonical.url;
+    else out.url = canonical.url;
   }
 
   if (canonical.env) {
-    if (capability.supportEnv) out.env = { ...canonical.env };
+    if (capability.supportEnv) {
+      if (target === 'opencode') out.environment = { ...canonical.env };
+      else out.env = { ...canonical.env };
+    }
     else lossyReasons.push('env');
   }
 
   if (canonical.headers) {
-    if (capability.supportHeaders) out.headers = { ...canonical.headers };
+    if (capability.supportHeaders) {
+      if (target === 'codex') out.http_headers = { ...canonical.headers };
+      else out.headers = { ...canonical.headers };
+    }
     else lossyReasons.push('headers');
   }
 
   if (typeof canonical.enabled === 'boolean') {
-    if (capability.supportEnabled) out.enabled = canonical.enabled;
+    if (capability.supportEnabled) {
+      if (target === 'antigravity') out.disabled = !canonical.enabled;
+      else out.enabled = canonical.enabled;
+    }
     else lossyReasons.push('enabled');
   }
 
   if (typeof canonical.tool_timeout_sec === 'number') {
-    if (capability.supportToolTimeout) out.tool_timeout_sec = canonical.tool_timeout_sec;
+    if (capability.supportToolTimeout) {
+      if (target === 'antigravity') out.timeoutSeconds = canonical.tool_timeout_sec;
+      else if (target === 'opencode') out.timeout = canonical.tool_timeout_sec * 1000;
+      else out.tool_timeout_sec = canonical.tool_timeout_sec;
+    }
     else lossyReasons.push('tool_timeout_sec');
   }
 
   return { def: out, lossy: lossyReasons.length > 0, lossyReasons };
 }
 
-export function normalizeCentralMcpDef(def: McpServerDef): { def: McpServerDef | null; error?: string } {
-  const parsed = parseMcpToCanonical(def);
+export function normalizeCentralMcpDef(def: McpServerDef, sourceTarget?: TargetId): { def: McpServerDef | null; error?: string } {
+  const parsed = parseMcpToCanonical(def, sourceTarget);
   if (!parsed.canonical) return { def: null, error: parsed.error ?? 'Invalid MCP definition' };
 
   const canonical = parsed.canonical;

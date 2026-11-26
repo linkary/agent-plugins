@@ -2,12 +2,14 @@ import path from 'node:path';
 import { loadConfig } from '../../core/config.js';
 import { loadRegistry, saveRegistry } from '../../core/registry.js';
 import { ensureCentralStore, getCentralSkillPath } from '../../core/skill-store.js';
-import { loadSyncState, makeContextId, saveSyncState } from '../../core/sync-state.js';
+import { loadSyncState, makeBoundContextId, saveSyncState } from '../../core/sync-state.js';
+import { resolvePathIdentity } from '../../util/path-identity.js';
+import { assertSafeSkillDestination, assertSafeSkillReplacement, assertSafeSkillReplacementBatch } from '../../util/skill-transfer.js';
+import { listSkillDirectoryNames, resolveSkillLocationSelection, resolveSkillSurface, resolveSkillTargetLocations } from './path-utils.js';
 import { type Scope, getAdapters, getColoredLabel, type TargetAdapter } from '../../targets/adapters.js';
 import { selectTargetAdapters } from '../../targets/select-targets.js';
 import { getCentralSkillsDir } from '../../util/apg-paths.js';
 import { ANSI } from '../../util/ansi.js';
-import { resolveTargetContext } from '../../util/scope.js';
 import { copyDir } from '../../util/copy-dir.js';
 import { ensureDir, listDirNames, pathExists, removeDirContents } from '../../util/fs-utils.js';
 import { computeDirHash } from '../../util/hash-dir.js';
@@ -34,6 +36,7 @@ type SkillEntry = {
   adapter: TargetAdapter;
   scope: Scope;
   projectRoot: string;
+  bindingIds: string[];
 };
 
 export async function cmdSkillsCollect(positionals: string[], flags: ParsedFlags, ctx: CliRunContext) {
@@ -43,6 +46,15 @@ export async function cmdSkillsCollect(positionals: string[], flags: ParsedFlags
   const scopeFlag = typeof flags.scope === 'string' ? flags.scope : undefined;
 
   const cwdFlag = typeof flags.cwd === 'string' ? flags.cwd : undefined;
+  let surface: ReturnType<typeof resolveSkillSurface>;
+  let selection: ReturnType<typeof resolveSkillLocationSelection>;
+  try {
+    surface = resolveSkillSurface(flags);
+    selection = resolveSkillLocationSelection(flags);
+  } catch (error) {
+    process.stderr.write((error as Error).message + '\n');
+    return 1;
+  }
 
   const adapters = getAdapters();
   const selectedAdapters = await selectTargetAdapters({
@@ -56,40 +68,68 @@ export async function cmdSkillsCollect(positionals: string[], flags: ParsedFlags
   if (selectedAdapters.length === 0) return 1;
 
   const config = await loadConfig();
+  let targetLocations: Awaited<ReturnType<typeof resolveSkillTargetLocations>>;
+  try {
+    targetLocations = await resolveSkillTargetLocations({
+      adapters: selectedAdapters, config, scopeFlag, cwdFlag, currentCwd: ctx.cwd,
+      surface, selection, operation: 'collect',
+    });
+  } catch (error) {
+    process.stderr.write((error as Error).message + '\n');
+    return 1;
+  }
   const syncState = await loadSyncState();
+  const protectedSkillsRoots = [getCentralSkillsDir(), ...targetLocations.flatMap((location) => location.roots)];
 
   // Phase 1: Gather all available skills from all selected targets
   const allSkills: SkillEntry[] = [];
-  for (const adapter of selectedAdapters) {
-    const targetConfig = config.targets[adapter.id];
-    const { scope, projectRoot, homeDir } = await resolveTargetContext({
-      scopeFlag,
-      cwdFlag,
-      defaultScope: targetConfig?.defaultScope,
-      currentCwd: ctx.cwd,
-    });
-    const sourceSkillsDir = adapter.resolveSkillsDir({ scope, projectRoot, homeDir });
+  const sourcePaths = new Map<string, SkillEntry>();
+  for (const { adapter, scope, projectRoot, roots: sourceRoots } of targetLocations) {
+    for (const sourceSkillsDir of sourceRoots) {
+      const available = await listSkillDirectoryNames(sourceSkillsDir);
+      if (available.length === 0) {
+        process.stderr.write(`${ANSI.dim}(no skills found in ${getColoredLabel(adapter)} ${scope})${ANSI.reset}\n`);
+        continue;
+      }
 
-    const available = await listDirNames(sourceSkillsDir);
-    if (available.length === 0) {
-      process.stderr.write(`${ANSI.dim}(no skills found in ${getColoredLabel(adapter)} ${scope})${ANSI.reset}\n`);
-      continue;
-    }
+      for (const name of available) {
+        // Hidden skills are included only when explicitly named.
+        if (name.startsWith('.') && !positionals.includes(name)) continue;
+        if (positionals.length > 0 && !positionals.includes(name)) continue;
 
-    for (const name of available) {
-      // Skip hidden skills (starting with .) unless explicitly specified
-      if (name.startsWith('.') && !positionals.includes(name)) continue;
-      // Filter by positionals if provided
-      if (positionals.length > 0 && !positionals.includes(name)) continue;
-
-      allSkills.push({
-        name,
-        srcDir: path.join(sourceSkillsDir, name),
-        destDir: getCentralSkillPath(name),
-        adapter,
-        scope,
-        projectRoot,
-      });
+        const srcDir = path.join(sourceSkillsDir, name);
+        const destDir = getCentralSkillPath(name);
+        try {
+          await assertSafeSkillDestination(destDir, protectedSkillsRoots);
+        } catch (error) {
+          process.stderr.write((error as Error).message + '\n');
+          return 1;
+        }
+        const packageIdentity = await resolvePathIdentity(srcDir);
+        const contextId = await makeBoundContextId({
+          target: adapter.id,
+          scope,
+          projectRoot: scope === 'local' ? projectRoot : undefined,
+          destination: packageIdentity,
+        });
+        const sourceIdentity = `${name}:${packageIdentity}`;
+        const existing = sourcePaths.get(sourceIdentity);
+        if (existing) {
+          if (!existing.bindingIds.includes(contextId)) existing.bindingIds.push(contextId);
+          continue;
+        }
+        const entry: SkillEntry = {
+          name,
+          srcDir,
+          destDir,
+          adapter,
+          scope,
+          projectRoot,
+          bindingIds: [contextId],
+        };
+        sourcePaths.set(sourceIdentity, entry);
+        allSkills.push(entry);
+      }
     }
   }
 
@@ -115,7 +155,29 @@ export async function cmdSkillsCollect(positionals: string[], flags: ParsedFlags
 
   const seenSkillNames = new Set<string>();
   const skillsWithStatus: SkillWithStatus[] = [];
-  const selectedSkills = allSkills;
+  // Resolve every source version before central writes or conflict resolution.
+  // --force can overwrite the central copy, but cannot select among source versions.
+  const selectedSkills: SkillEntry[] = [];
+  const sourceHashes = new Map<SkillEntry, string>();
+  const sourcesByName = new Map<string, { skill: SkillEntry; hash: string }>();
+  for (const skill of allSkills) {
+    const hash = await computeDirHash(skill.srcDir, { ignoreNames: IGNORED_DIR_NAMES });
+    const key = skill.name.toLowerCase();
+    const existing = sourcesByName.get(key);
+    if (existing) {
+      if (existing.skill.name !== skill.name || existing.hash !== hash) {
+        process.stderr.write(`Conflicting collect sources for "${existing.skill.name}" and "${skill.name}": ${existing.skill.srcDir} and ${skill.srcDir}. Select one source with --target, --shared, or --legacy; --force cannot choose a source version.\n`);
+        return 1;
+      }
+      for (const bindingId of skill.bindingIds) {
+        if (!existing.skill.bindingIds.includes(bindingId)) existing.skill.bindingIds.push(bindingId);
+      }
+      continue;
+    }
+    sourcesByName.set(key, { skill, hash });
+    sourceHashes.set(skill, hash);
+    selectedSkills.push(skill);
+  }
 
   process.stderr.write(`${ANSI.dim}Analyzing skills...${ANSI.reset}\n`);
 
@@ -125,15 +187,10 @@ export async function cmdSkillsCollect(positionals: string[], flags: ParsedFlags
     seenSkillNames.add(lowerName);
 
     // Calculate hashes and classify against the last-synced baseline
-    const srcHash = await computeDirHash(s.srcDir, { ignoreNames: IGNORED_DIR_NAMES });
+    const srcHash = sourceHashes.get(s)!;
     const destExists = await pathExists(s.destDir);
     const destHash = destExists ? await computeDirHash(s.destDir, { ignoreNames: IGNORED_DIR_NAMES }) : undefined;
-    const contextId = makeContextId({
-      target: s.adapter.id,
-      scope: s.scope,
-      projectRoot: s.scope === 'local' ? s.projectRoot : undefined,
-    });
-    const baselineHash = syncState.contexts[contextId]?.skills?.[s.name]?.hash;
+    const baselineHash = s.bindingIds.map((id) => syncState.contexts[id]?.skills?.[s.name]?.hash).find(Boolean);
     const status = classifySyncStatus({ destExists, srcHash, destHash, baselineHash });
 
     const sourceMeta = await computeItemStats(s.srcDir, { ignoreNames: IGNORED_DIR_NAMES });
@@ -305,6 +362,21 @@ export async function cmdSkillsCollect(positionals: string[], flags: ParsedFlags
     return 1;
   }
 
+  // Validate the entire selected replacement batch before changing any package.
+  try {
+    await assertSafeSkillReplacementBatch(
+      finalSkills.filter((skill) => {
+        const action = resolutions.get(skill.name);
+        return action === 'overwrite' || action === 'backup';
+      }).map((skill) => ({ sourcePath: skill.srcDir, destinationPath: skill.destDir })),
+      protectedSkillsRoots,
+      allSkills.map((skill) => skill.srcDir),
+    );
+  } catch (error) {
+    process.stderr.write((error as Error).message + '\n');
+    return 1;
+  }
+
   for (const skill of finalSkills) {
     const { name, srcDir, destDir, adapter, scope, projectRoot, srcHash } = skill;
 
@@ -313,16 +385,12 @@ export async function cmdSkillsCollect(positionals: string[], flags: ParsedFlags
       continue;
     }
 
-    const contextId = makeContextId({
-      target: adapter.id,
-      scope,
-      projectRoot: scope === 'local' ? projectRoot : undefined,
+    const contexts = skill.bindingIds.map((id) => {
+      const context = syncState.contexts[id] ?? { skills: {} };
+      context.skills ??= {};
+      syncState.contexts[id] = context;
+      return context;
     });
-    const context = syncState.contexts[contextId] ?? {
-      skills: {} as Record<string, { hash: string; syncedAt: string }>,
-    };
-    if (!context.skills) context.skills = {};
-    syncState.contexts[contextId] = context;
 
     let targetDest = destDir;
     let targetName = name;
@@ -349,6 +417,8 @@ export async function cmdSkillsCollect(positionals: string[], flags: ParsedFlags
       }
       process.stdout.write(`Renaming incoming to ${targetName}\n`);
     }
+
+    await assertSafeSkillReplacement(srcDir, targetDest, protectedSkillsRoots);
 
     if (action === 'backup') {
       const backupDir = `${destDir}.bak-${Date.now()}`;
@@ -379,7 +449,7 @@ export async function cmdSkillsCollect(positionals: string[], flags: ParsedFlags
       updatedAt: now,
       source: { type: 'collected', from: { target: adapter.id, scope, path: srcDir } },
     };
-    context.skills[name] = { hash: srcHash, syncedAt: now };
+    for (const context of contexts) context.skills[name] = { hash: srcHash, syncedAt: now };
 
     process.stdout.write(`Collected: ${targetName}\n`);
     if (!centralSkills.includes(targetName)) centralSkills.push(targetName);
