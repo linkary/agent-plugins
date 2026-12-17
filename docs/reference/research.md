@@ -1,6 +1,6 @@
 # Research and Validation Backlog
 
-Reviewed: 2026-11-06
+Reviewed: 2026-12-08
 
 This page records the remaining work behind the family-page claims. It separates official documentation, user reports, agent-reproduced observations, inspected repository behavior, and proposed changes. Completed local experiments and their limits are recorded in [local validation](./validation.md); this backlog is not authorization to modify installed clients.
 
@@ -8,6 +8,8 @@ This page records the remaining work behind the family-page claims. It separates
 
 | Finding | Evidence | Coverage and limit |
 | --- | --- | --- |
+| Installed CLI shared-user discovery rerun | [Live run `c624f4ca17`](./validation.md#shared-user-rerun-2026-12-06), 2026-12-06 | Codex `0.174.0` shared skill catalog/body confirmed; Claude `2.1.336` shared candidates absent with native controls; Qoder CLI `1.1.98` shared catalog confirmed but body observer version-blocked; agy `1.5.23` startup blocked by existing hooks. User scope only; one native Codex policy failure remains |
+| Additional Gemini/Cline executable checks | [Isolated-user attempts](./validation.md#additional-installed-cli-checks-2026-12-07), 2026-12-07 | Gemini `0.64.0` native/shared skill catalog confirmed under relocated HOME; body/memory blocked by authentication. Cline `1.0.4` native control failed and global updater unexpectedly installed `3.0.76`; testing stopped and the user chose to retain it. No current Cline or IDE discovery conclusion |
 | Qoder CLI and IDE shared skills have different evidence | Historical user reports [E1/E2](./skills.md#qoder-shared-skill-observations); [agent-reproduced CLI tests](./validation.md#skills), 2026-11-06 | CLI 1.1.81 native/shared discovery confirmed in both scopes and project bodies verified. User bodies blocked by existing extensions; IDE not reproduced. Historical reports remain intact |
 | Qwen Code loads both shared skill roots | [Official skills documentation](https://qwenlm.github.io/qwen-code-docs/en/users/features/skills/) | Documented discovery and same-tier native precedence; not locally reproduced |
 | Pi loads both shared skill roots | [Official project documentation](https://github.com/earendil-works/pi/blob/0441483926f283e42ca44eb7b4a46552e9469d6f/packages/coding-agent/docs/skills.md) | Pinned documentation revision `0441483926f283e42ca44eb7b4a46552e9469d6f`; installed release behavior not exercised |
@@ -42,7 +44,7 @@ For each experiment record:
 - A unique skill name and harmless marker in its instructions. Verify actual loading/invocation in addition to listing the skill; do not infer discovery from a file being present.
 - Result, selected source when names collide, diagnostics, and whether the observation is user-reported or independently reproduced. Keep credentials and unrelated user configuration out of the record.
 
-This documentation update reuses completed 2026-11-06 experiments and starts no additional clients. Future tests should use disposable workspaces and journaled reversible configuration. Record success, valid absence, failed controls, and blocked stages separately; do not replace unresolved results with assumptions. The [fixed plan](../../scripts/client-probes/TEST-DESIGN.md) retains 19 native and 29 integration missing observers at this snapshot, alongside blocked and inconclusive implemented tests.
+The 2026-12-06 update reran the four installed CLI drivers for user scope; it did not rerun the historical project/integration plan. Future tests should use disposable workspaces and journaled reversible configuration. Record success, valid absence, failed controls, and blocked stages separately; do not replace unresolved results with assumptions. The historical [fixed plan](../../scripts/client-probes/TEST-DESIGN.md) retained 19 native and 29 integration missing observers; the new selected user run separately records 86 blocked and 11 missing-implementation requirements.
 
 CLI regression tests are separate from client experiments. Some isolated global regression fixtures launch child processes with their test home configured at startup because Bun caches `os.homedir()`; changing `HOME` inside an already-running test process does not provide isolation. Use unique fixture names and verify the resolved destination before testing configuration mutations.
 

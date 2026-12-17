@@ -1,9 +1,50 @@
 # Local Client Validation
 
-Observed: 2026-11-06  
+Latest shared-user rerun: 2026-12-06<br/>
+Historical baseline: 2026-11-06<br/>
 Environment: macOS, `darwin/arm64`, Darwin kernel `27.2.0`
 
 This is the shareable record of agent-reproduced tests. The [family pages](./index.md#surface-pages) remain the canonical reference for paths, formats, official contracts, and alternatives. These observations establish only the named version, scope, stage, and launch conditions. They do not apply to a same-brand IDE, GUI, remote session, or another release automatically.
+
+## Shared-user rerun: 2026-12-06
+
+Run `c624f4ca17` exercised the original installed CLIs with **real user `HOME` and `CODEX_HOME`**, separate native/shared fixtures, disposable Git workspaces, local fixed responders where supported, and journaled cleanup. This run tests user scope only; it does not refresh the historical project-scope results below.
+
+| Client | Installed/tested version | Shared-user result | Remaining limit |
+| --- | --- | --- | --- |
+| Codex CLI | `0.174.0` | `~/.agents/skills` catalog and expanded body observed. `~/.agents/AGENTS.md`, MCP in `~/.agents/config.toml`, and standalone `~/.agents/agents/*.toml` not discovered with native controls. Shared `.rules` policy did not deny the owned command | Automatic policy-path observer blocked; explicit `--rules` parsing is not automatic discovery. Commands TUI observer audited only for `0.167.0`; user hooks/plugins observers unavailable |
+| Claude Code CLI | `2.1.336` | Shared skills, memory, always-on/matching-Read rules, commands, and Markdown agents not observed with native controls. MCP candidates `mcp.json`, `mcp_config.json`, `.mcp.json`, and `config.toml` under `~/.agents` not discovered | Existing hooks block native/shared user hook tests. Explicit plugin-directory loading succeeds separately and does not prove `~/.agents/plugins` discovery |
+| Qoder CLI | `1.1.98` | Native/shared user skills both listed. Shared MCP candidates `settings.json`, `mcp.json`, `mcp_config.json`, and `.mcp.json` not discovered with the native control | Body/execution observer audited only for `1.1.81`; no fake-response session was launched on `1.1.98`. Existing hooks also block user instruction initialization |
+| Antigravity CLI (`agy`) | `1.5.23` | Version queried; discovery/body sessions blocked by unclassified existing startup hooks | No new absence conclusion. Historical `1.5.1`/`1.5.2` evidence remains version-bound; the startup customization was not removed to manufacture a passing baseline |
+
+The live run exited **1**: 178 declared requirements, with 48 observed, 23 not-observed, nine not-applicable, **one failed**, 86 blocked, and 11 missing implementations. The one failure repeats the historical native Codex policy issue: the plain owned command was denied, while its shell-quoted spelling executed with identical argv. It is a bounded client finding, separate from shared-directory discovery; no installed-client patch or upgrade was attempted.
+
+Versions and entry hashes were unchanged before/after. Cleanup reported zero conflicts across all four clients, 97 removed paths and five restored files. Shared client diagnostic logs are not byte-for-byte rolled back. Sanitized local receipts are `.client-probe-reports/2026-12-06T12-29-49Z-c624f4ca17.{json,md}`; private requests and configuration backups were removed by normal cleanup.
+
+Reproduction:
+
+```sh
+bun run test:clients --target codex,claude,qodercli,agy --layer native \
+  --suite skills,mcp,memory,rules,agents,plugins,hooks,commands,workflows \
+  --scope user --allow-user-fixtures
+```
+
+The probe regression run passed: `bun test tests/client-probes-*.test.ts` — 227 tests, zero failures, 22 files, 3,223 assertions. This tests the harness, not installed-client support.
+
+## Additional installed CLI checks: 2026-12-07
+
+| Client | Tested installation | Actual result | Scope and limit |
+| --- | --- | --- | --- |
+| Gemini CLI | `0.64.0` | Original `gemini skills list` returned both independent native/shared user skill names, descriptions, and paths. An empty baseline returned no skills | Fresh isolated `HOME`, not the unchanged real-user session. `-p '/memory show' --output-format json` exited 41 for missing authentication; memory and skill-body loading remain unverified |
+| Cline CLI | Started at `1.0.4`; global updater changed it to `3.0.76` | The task failed with `OpenRouter API key is required`; the owned loopback observer captured no request, and the native rule control did not produce evidence | The visible task workspace also resolved to the real repository instead of the intended disposable project. No shared discovery conclusion or current-version conclusion is adopted |
+
+Gemini's native `~/.gemini/skills` and shared `~/.agents/skills` fixtures coexisted with different names. Body markers were not placed in prompts. The original executable catalog is evidence of discovery only. Its sanitized receipt is `.client-probe-reports/gemini-user-isolated-0.64.0-F1mBsM.json`. The owned temporary root was removed and its absence verified.
+
+**Cline side effect:** relocating `HOME`/XDG did not isolate the old CLI's global updater. It unexpectedly replaced the global npm installation with `3.0.76`. Further Cline tests were stopped. The user chose **Keep 3.0.76**; no downgrade was performed. The owned processes exited, and the temporary fixture/state directory was removed with absence verified. The sanitized failure receipt is `.client-probe-reports/cline-user-isolated-1.0.4-2026-12-07.json`. This attempt does not verify Cline VS Code, SDK, or `3.0.76` discovery.
+
+IDE inventory was checked separately. At final verification on 2026-12-08, Qoder IDE `0.6.5` and VS Code `1.149.0` with bundled GitHub Copilot Chat `0.77.0` were installed. No IDE discovery/body session was exercised. No Cursor app was found in `/Applications` or `~/Applications`; the PATH command named `agent` resolved to a separate `agent-cli` package and was not treated as Cursor.
+
+The sections below retain the **2026-11-06 historical baseline** and its original run provenance. New user observations do not upgrade older project, IDE, or integration observations.
 
 ## Evidence and scope
 
