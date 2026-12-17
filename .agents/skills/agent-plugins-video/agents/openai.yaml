@@ -1,0 +1,4 @@
+interface:
+  display_name: "agent-plugins Video"
+  short_description: "Refresh the project video with verified CLI demos"
+  default_prompt: "Use $agent-plugins-video to update the promotional video to match the current CLI and regenerate its MP4 and GIF."
